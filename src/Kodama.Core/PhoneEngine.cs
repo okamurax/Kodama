@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using SIPSorcery.SIP;
 
 namespace Kodama.Core;
 
@@ -8,15 +9,28 @@ namespace Kodama.Core;
 /// </summary>
 public sealed class PhoneEngine : IAsyncDisposable
 {
-    private readonly ConcurrentDictionary<string, Extension> _extensions = new();
+    /// <summary>発信先の文字列の長さの上限。</summary>
+    public const int MaxDestinationLength = 256;
+
+    /// <summary>残しておく記録の件数の上限（起きたこと・SIP のやり取りのそれぞれ）。越えたら古いものから捨てる。</summary>
+    public int MaxLogEntries { get; }
+
+    private readonly ConcurrentDictionary<string, Extension> _extensions = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<ExtensionEvent> _events = new();
+    private readonly ConcurrentQueue<SipTraceEntry> _sipTrace = new();
+    private int _disposed;
 
     /// <summary>内線が SIP を待ち受けるアドレス。既定はこの PC の中だけ（127.0.0.1）。</summary>
     public IPAddress BindAddress { get; }
 
-    public PhoneEngine(IPAddress? bindAddress = null)
+    public PhoneEngine(IPAddress? bindAddress = null, int maxLogEntries = 10_000)
     {
+        if (maxLogEntries < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxLogEntries), maxLogEntries, "記録の上限は 1 以上です。");
+        }
         BindAddress = bindAddress ?? IPAddress.Loopback;
+        MaxLogEntries = maxLogEntries;
     }
 
     public IReadOnlyCollection<Extension> Extensions => _extensions.Values.ToArray();
@@ -24,27 +38,31 @@ public sealed class PhoneEngine : IAsyncDisposable
     /// <summary>どの内線のものも合わせた、起きたことの記録（古い順）。</summary>
     public IReadOnlyList<ExtensionEvent> Events => _events.ToArray();
 
-    /// <summary>記録が 1 件増えるたびに呼ばれる。</summary>
-    public event Action<ExtensionEvent>? EventLogged;
-
-    private readonly ConcurrentQueue<SipTraceEntry> _sipTrace = new();
-
     /// <summary>どの内線のものも合わせた、SIP のやり取りの記録（古い順）。</summary>
     public IReadOnlyList<SipTraceEntry> SipTrace => _sipTrace.ToArray();
 
-    internal void Trace(string extension, bool sent, string remote, string message)
-    {
-        var end = message.IndexOfAny(['\r', '\n']);
-        var summary = end < 0 ? message : message[..end];
-        _sipTrace.Enqueue(new SipTraceEntry(DateTimeOffset.Now, extension, sent, remote, summary, message));
-    }
+    /// <summary>記録が 1 件増えるたびに呼ばれる。</summary>
+    public event Action<ExtensionEvent>? EventLogged;
 
-    /// <summary>内線を 1 台足す。port が 0 なら、空いているポートを OS が選ぶ。</summary>
+    /// <summary>
+    /// 内線を 1 台足す。port が 0 なら、空いているポートを OS が選ぶ。
+    /// 番号が使えない字・同じ番号がもうある・ポートが取れないときは、足さずに例外を出す。
+    /// </summary>
     public Extension AddExtension(string number, int port = 0)
     {
-        if (string.IsNullOrWhiteSpace(number))
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (!Extension.IsValidNumber(number))
         {
-            throw new ArgumentException("内線番号が空です。", nameof(number));
+            throw new ArgumentException(
+                $"内線番号に使えるのは、英数字と * # . _ + - を 1〜{Extension.MaxNumberLength} 字です。", nameof(number));
+        }
+        if (port is < 0 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), port, "ポートは 0〜65535 です。");
+        }
+        if (_extensions.ContainsKey(number))
+        {
+            throw new InvalidOperationException($"内線 {number} はもうあります。");
         }
 
         var ext = new Extension(this, number, port);
@@ -58,13 +76,14 @@ public sealed class PhoneEngine : IAsyncDisposable
     }
 
     public Extension? Find(string number) =>
-        _extensions.TryGetValue(number, out var ext) ? ext : null;
+        number != null && _extensions.TryGetValue(number, out var ext) ? ext : null;
 
     /// <summary>
     /// 発信先を SIP の URI にする。このエンジンの内線番号なら、その内線へ直接つなぐ URI にする。
-    /// 「sip:」で始まるものと「@」を含むものは、そのまま使う。
+    /// 「sip:」で始まるものと「@」を含むものは、SIP の URI として読めれば、そのまま使う。
+    /// 分からない発信先は例外にする（ArgumentException か InvalidOperationException）。
     /// </summary>
-    internal string ResolveDestination(string destination)
+    internal string ResolveDestination(string destination, Extension caller)
     {
         if (string.IsNullOrWhiteSpace(destination))
         {
@@ -72,32 +91,162 @@ public sealed class PhoneEngine : IAsyncDisposable
         }
 
         destination = destination.Trim();
-        if (destination.StartsWith("sip:", StringComparison.OrdinalIgnoreCase) ||
-            destination.StartsWith("sips:", StringComparison.OrdinalIgnoreCase))
+        if (destination.Length > MaxDestinationLength)
         {
-            return destination;
+            throw new ArgumentException($"発信先が長すぎます（{MaxDestinationLength} 字まで）。", nameof(destination));
         }
-        if (destination.Contains('@'))
+        foreach (var c in destination)
         {
-            return "sip:" + destination;
+            if (char.IsControl(c) || char.IsWhiteSpace(c))
+            {
+                throw new ArgumentException("発信先に空白や制御文字は使えません。", nameof(destination));
+            }
         }
+
         if (_extensions.TryGetValue(destination, out var ext))
         {
+            if (ReferenceEquals(ext, caller))
+            {
+                throw new InvalidOperationException($"内線 {destination} から自分自身にはかけられません。");
+            }
             return ext.Uri;
         }
-        throw new InvalidOperationException(
-            $"発信先「{destination}」が分かりません（このエンジンの内線番号でも SIP の URI でもない）。");
+
+        if (destination.StartsWith("sips:", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("sips:（TLS）の発信先には、まだ対応していません。", nameof(destination));
+        }
+        var isUri = destination.StartsWith("sip:", StringComparison.OrdinalIgnoreCase);
+        if (!isUri && !destination.Contains('@'))
+        {
+            throw new InvalidOperationException(
+                $"発信先「{destination}」が分かりません（このエンジンの内線番号でも SIP の URI でもない）。");
+        }
+
+        var text = isUri ? destination : "sip:" + destination;
+        if (!TryParseUri(text, out var uri) || string.IsNullOrEmpty(uri.Host) || !IsValidHostPort(uri.Host))
+        {
+            throw new ArgumentException($"発信先「{destination}」は SIP の URI として読めません。", nameof(destination));
+        }
+        return text;
+    }
+
+    private static bool TryParseUri(string text, out SIPURI uri)
+    {
+        try
+        {
+            return SIPURI.TryParse(text, out uri!) && uri != null;
+        }
+        catch (Exception)
+        {
+            uri = null!;
+            return false;
+        }
+    }
+
+    /// <summary>「ホスト」か「ホスト:ポート」（IPv6 は [..] か [..]:ポート）で、ポートが 1〜65535 か。</summary>
+    private static bool IsValidHostPort(string hostPort)
+    {
+        string host;
+        string? port = null;
+        if (hostPort.StartsWith('['))
+        {
+            var close = hostPort.IndexOf(']');
+            if (close < 0)
+            {
+                return false;
+            }
+            host = hostPort[1..close];
+            var rest = hostPort[(close + 1)..];
+            if (rest.Length > 0)
+            {
+                if (rest[0] != ':')
+                {
+                    return false;
+                }
+                port = rest[1..];
+            }
+            if (!IPAddress.TryParse(host, out _))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            var colon = hostPort.LastIndexOf(':');
+            host = colon < 0 ? hostPort : hostPort[..colon];
+            if (colon >= 0)
+            {
+                port = hostPort[(colon + 1)..];
+            }
+            var kind = host.Length == 0 ? UriHostNameType.Unknown : Uri.CheckHostName(host);
+            if (kind is not (UriHostNameType.Dns or UriHostNameType.IPv4))
+            {
+                return false;
+            }
+            // 数字と点だけなら、4 つ組の IPv4 だけを認める
+            // （「127.0.0.256」「1.2.3」「999」を、名前として引いたり、省いた形の IPv4 として読んだりしない）。
+            if (host.All(c => c is '.' or (>= '0' and <= '9')))
+            {
+                var parts = host.Split('.');
+                if (parts.Length != 4 || parts.Any(p => p.Length is 0 or > 3 || int.Parse(p) > 255))
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (port == null)
+        {
+            return true;
+        }
+        if (port.Length is 0 or > 5)
+        {
+            return false;
+        }
+        foreach (var c in port)
+        {
+            if (c is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+        return int.Parse(port) is >= 1 and <= 65535;
     }
 
     internal void Log(string extension, string text)
     {
         var ev = new ExtensionEvent(DateTimeOffset.Now, extension, text);
         _events.Enqueue(ev);
-        EventLogged?.Invoke(ev);
+        while (_events.Count > MaxLogEntries && _events.TryDequeue(out _))
+        {
+        }
+        try
+        {
+            EventLogged?.Invoke(ev);
+        }
+        catch (Exception)
+        {
+            // 聞き手の失敗で電話を止めない。
+        }
+    }
+
+    internal void Trace(string extension, bool sent, string remote, string message)
+    {
+        var end = message.IndexOfAny(['\r', '\n']);
+        var summary = end < 0 ? message : message[..end];
+        _sipTrace.Enqueue(new SipTraceEntry(DateTimeOffset.Now, extension, sent, remote, summary, message));
+        while (_sipTrace.Count > MaxLogEntries && _sipTrace.TryDequeue(out _))
+        {
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
         foreach (var ext in _extensions.Values)
         {
             await ext.DisposeAsync().ConfigureAwait(false);

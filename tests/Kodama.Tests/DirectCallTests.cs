@@ -4,43 +4,22 @@ using Xunit.Abstractions;
 namespace Kodama.Tests;
 
 /// <summary>土台の確認: 内線同士を直接つないで、発信・応答・切断。Asterisk は要らない。</summary>
-public class DirectCallTests : IAsyncLifetime
+public class DirectCallTests : EngineTestBase
 {
-    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
-
-    private readonly ITestOutputHelper _output;
-    private readonly PhoneEngine _engine = new();
-
-    public DirectCallTests(ITestOutputHelper output) => _output = output;
-
-    public Task InitializeAsync() => Task.CompletedTask;
-
-    /// <summary>失敗したときに流れを追えるよう、起きたことと SIP のやり取りを出力に残す。</summary>
-    public async Task DisposeAsync()
-    {
-        _output.WriteLine("== 起きたこと");
-        foreach (var e in _engine.Events)
-        {
-            _output.WriteLine($"{e.Time:HH:mm:ss.fff} {e.Extension}  {e.Text}");
-        }
-        _output.WriteLine("== SIP");
-        foreach (var t in _engine.SipTrace)
-        {
-            _output.WriteLine(t.ToString());
-        }
-        await _engine.DisposeAsync();
-    }
+    public DirectCallTests(ITestOutputHelper output) : base(output) { }
 
     [Fact]
     public async Task 発信して_相手が出て_かけた側が切る()
     {
-        var a = _engine.AddExtension("101");
-        var b = _engine.AddExtension("102");
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
 
         var dial = a.Dial("102");
         await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
         await a.WaitForStateAsync(ExtensionState.RingingOut, Wait);
-        Assert.Contains("101", b.RemoteParty);
+        // 互いに、相手の URI が見える。
+        Assert.Equal(a.Uri, b.RemoteParty);
+        Assert.Equal(b.Uri, a.RemoteParty);
 
         await b.AnswerAsync();
         Assert.True(await dial.WaitAsync(Wait));
@@ -57,8 +36,8 @@ public class DirectCallTests : IAsyncLifetime
     [Fact]
     public async Task 通話中に_受けた側が切る()
     {
-        var a = _engine.AddExtension("101");
-        var b = _engine.AddExtension("102");
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
 
         var dial = a.Dial("102");
         await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
@@ -75,8 +54,8 @@ public class DirectCallTests : IAsyncLifetime
     [Fact]
     public async Task 着信を断ると_発信はつながらない()
     {
-        var a = _engine.AddExtension("101");
-        var b = _engine.AddExtension("102");
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
 
         var dial = a.Dial("102");
         await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
@@ -91,8 +70,8 @@ public class DirectCallTests : IAsyncLifetime
     [Fact]
     public async Task 相手が出る前に_発信を取り消す()
     {
-        var a = _engine.AddExtension("101");
-        var b = _engine.AddExtension("102");
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
 
         var dial = a.Dial("102");
         await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
@@ -109,9 +88,9 @@ public class DirectCallTests : IAsyncLifetime
     [Fact]
     public async Task 話し中の内線にかけると_断られる()
     {
-        var a = _engine.AddExtension("101");
-        var b = _engine.AddExtension("102");
-        var c = _engine.AddExtension("103");
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
+        var c = Engine.AddExtension("103");
 
         var dial = a.Dial("102");
         await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
@@ -130,9 +109,9 @@ public class DirectCallTests : IAsyncLifetime
     [Fact]
     public async Task 鳴っている内線にかけると_断られ_先の着信には出られる()
     {
-        var a = _engine.AddExtension("101");
-        var b = _engine.AddExtension("102");
-        var c = _engine.AddExtension("103");
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
+        var c = Engine.AddExtension("103");
 
         var dial = a.Dial("102");
         await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
@@ -149,8 +128,8 @@ public class DirectCallTests : IAsyncLifetime
     [Fact]
     public async Task 切ったあと_続けてもう一度かけられる()
     {
-        var a = _engine.AddExtension("101");
-        var b = _engine.AddExtension("102");
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
 
         for (var i = 0; i < 2; i++)
         {
@@ -172,7 +151,7 @@ public class DirectCallTests : IAsyncLifetime
     [Fact]
     public void 知らない発信先は_発信できない()
     {
-        var a = _engine.AddExtension("101");
+        var a = Engine.AddExtension("101");
 
         Assert.Throws<InvalidOperationException>(() => { _ = a.Dial("999"); });
         Assert.Equal(ExtensionState.Idle, a.State);
