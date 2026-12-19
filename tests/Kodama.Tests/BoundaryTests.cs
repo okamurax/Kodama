@@ -98,9 +98,21 @@ public class BoundaryTests : EngineTestBase
     [Fact]
     public void ポートを指定して_足せる()
     {
-        var port = FreeUdpPort();
-        var ext = Engine.AddExtension("101", port);
-        Assert.Equal(port, ext.Port);
+        // 空いているポートを調べてから使うまでの間に、並んで動くほかのテストに取られることがある。取られたら選び直す。
+        for (var attempt = 0; ; attempt++)
+        {
+            var port = FreeUdpPort();
+            try
+            {
+                var ext = Engine.AddExtension("101", port);
+                Assert.Equal(port, ext.Port);
+                return;
+            }
+            catch (InvalidOperationException) when (attempt < 5)
+            {
+                Assert.Empty(Engine.Extensions);
+            }
+        }
     }
 
     [Fact]

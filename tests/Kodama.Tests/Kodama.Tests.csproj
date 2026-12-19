@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Kodama.Core\Kodama.Core.csproj" />
     <ProjectReference Include="..\..\src\Kodama.Mcp\Kodama.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\Kodama.Cli\Kodama.Cli.csproj" />
   </ItemGroup>
 
 </Project>

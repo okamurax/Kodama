@@ -20,6 +20,7 @@ Windows で動く SIP のソフトフォン。2 つの使い方を兼ねる。
   回線ごとに発信・保留・DTMF ができる。`Extension` の同じ名前のメソッドは、回線 1 への近道。
 - 取次ぎ転送（REFER と Replaces）。回線 1 の相手を保留にし、回線 2 で転送先と話してから、相手同士をつなぐ。
 - AI から使う MCP サーバー（`src/Kodama.Mcp`。標準入出力）。上のことを、道具として呼べる。
+- コマンドで使う `kodama`（`src/Kodama.Cli`）。同じ道具を、1 行のコマンドで呼ぶ（対話・台本・標準入力）。
 - 起きたことの記録と、SIP のやり取りの記録（失敗の原因を追うため）。
 
 ## これから
@@ -32,6 +33,7 @@ CLI、PBX への登録（REGISTER）、人間向けの画面。
 | --- | --- |
 | `src/Kodama.Core` | 電話のエンジン（`PhoneEngine`・内線 `Extension`・回線 `Line`）と音声の部品（`Audio/`） |
 | `src/Kodama.Mcp` | MCP サーバー（`Program.cs`）と道具（`PhoneTools.cs`） |
+| `src/Kodama.Cli` | `kodama` コマンド（`CliApp.cs`・`CommandRunner.cs`） |
 | `tests/Kodama.Tests` | 自動テスト。ふつうの流れ・境界・ファズ |
 | `tools/check-pii.ps1` | 個人情報がコミット・プッシュに混ざらないかのチェック |
 
@@ -96,6 +98,19 @@ claude mcp add kodama -- dotnet <このフォルダ>/src/Kodama.Mcp/bin/Release/
 | `get_events`・`get_sip_trace` | 起きたことの記録・SIP のメッセージの記録 |
 
 結果は JSON。待つ道具は、時間切れをエラーにせず `reached: false` で返す。できない頼みは、わけを書いたエラーになる。
+
+## コマンドで使う（kodama）
+
+MCP の道具と同じものを、1 行のコマンドで呼ぶ。内線は、コマンドが動いている間だけある。
+
+```
+dotnet run --project src/Kodama.Cli            # 対話（help で一覧、quit で終わる）
+kodama -c "add_extension 101; add_extension 102; dial 101 102; wait_for_state 102 RingingIn; answer 102; wait_for_tone 101 fromExtension=102"
+kodama -f 台本.txt                              # ファイルの行を順に（# は注釈）
+```
+
+引数は、順に並べるか `名前=値` で書く。結果は 1 コマンドにつき 1 行の JSON（失敗は `{"error":"…"}`）。
+終了コードは、全部うまくいけば 0、失敗したコマンドがあれば 1（そこで止まる。`--keep-going` で続ける）、使い方の誤りは 2。
 
 ## ライブラリとして使う
 
