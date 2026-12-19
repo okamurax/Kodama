@@ -19,17 +19,19 @@ Windows で動く SIP のソフトフォン。2 つの使い方を兼ねる。
 - 回線を 2 本以上持つ内線（`AddExtension("101", lines: 2)`）。通話中の着信は空いている回線で鳴り、
   回線ごとに発信・保留・DTMF ができる。`Extension` の同じ名前のメソッドは、回線 1 への近道。
 - 取次ぎ転送（REFER と Replaces）。回線 1 の相手を保留にし、回線 2 で転送先と話してから、相手同士をつなぐ。
+- AI から使う MCP サーバー（`src/Kodama.Mcp`。標準入出力）。上のことを、道具として呼べる。
 - 起きたことの記録と、SIP のやり取りの記録（失敗の原因を追うため）。
 
 ## これから
 
-AI から使う MCP サーバーと CLI、PBX への登録（REGISTER）、人間向けの画面。
+CLI、PBX への登録（REGISTER）、人間向けの画面。
 
 ## 作り
 
 | 場所 | 中身 |
 | --- | --- |
 | `src/Kodama.Core` | 電話のエンジン（`PhoneEngine`・内線 `Extension`・回線 `Line`）と音声の部品（`Audio/`） |
+| `src/Kodama.Mcp` | MCP サーバー（`Program.cs`）と道具（`PhoneTools.cs`） |
 | `tests/Kodama.Tests` | 自動テスト。ふつうの流れ・境界・ファズ |
 | `tools/check-pii.ps1` | 個人情報がコミット・プッシュに混ざらないかのチェック |
 
@@ -71,6 +73,31 @@ await b.WaitForDtmfAsync("123#", TimeSpan.FromSeconds(5));
 
 await a.HangupAsync();
 ```
+
+## AI から使う（MCP）
+
+ビルドしてできる `Kodama.Mcp.dll` を、MCP のクライアントに登録する（標準入出力でつなぐ）。Claude Code なら:
+
+```
+dotnet build -c Release
+claude mcp add kodama -- dotnet <このフォルダ>/src/Kodama.Mcp/bin/Release/net10.0/Kodama.Mcp.dll
+```
+
+`--bind アドレス` を付けると、SIP と RTP をそのアドレスで待ち受ける（省けば 127.0.0.1 で、この PC の中だけ）。
+
+| 道具 | すること |
+| --- | --- |
+| `add_extension`・`remove_extension`・`list_extensions`・`get_status` | 内線を足す・外す・一覧・状態と音声の様子 |
+| `dial`・`answer`・`hangup` | 発信・応答・切断 |
+| `hold`・`resume` | 保留・解除 |
+| `transfer`・`attended_transfer` | ブラインド転送・取次ぎ転送 |
+| `send_dtmf`・`wait_for_dtmf` | DTMF を送る・届くのを待つ |
+| `wait_for_state`・`wait_for_tone` | 状態になるのを待つ・相手の音が届くのを待つ |
+| `get_events`・`get_sip_trace` | 起きたことの記録・SIP のメッセージの記録 |
+
+結果は JSON。待つ道具は、時間切れをエラーにせず `reached: false` で返す。できない頼みは、わけを書いたエラーになる。
+
+## ライブラリとして使う
 
 取次ぎ転送（回線が 2 本の内線で）:
 

@@ -128,6 +128,18 @@ public sealed class PhoneEngine : IAsyncDisposable
         return ext;
     }
 
+    /// <summary>内線を 1 台外す（通話があれば切る）。その番号の内線が無ければ false。</summary>
+    public async Task<bool> RemoveExtensionAsync(string number)
+    {
+        if (number == null || !_extensions.TryRemove(number, out var ext))
+        {
+            return false;
+        }
+        await ext.DisposeAsync().ConfigureAwait(false);
+        Log(number, "内線を外した");
+        return true;
+    }
+
     public Extension? Find(string number) =>
         number != null && _extensions.TryGetValue(number, out var ext) ? ext : null;
 

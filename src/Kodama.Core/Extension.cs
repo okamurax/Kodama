@@ -99,7 +99,16 @@ public sealed class Extension : IAsyncDisposable
         _toneHz = toneHz;
 
         // 先にポートを取る（取れなければ、ここで例外になり、何も残らない）。
-        var channel = new SIPUDPChannel(new IPEndPoint(engine.BindAddress, port));
+        SIPUDPChannel channel;
+        try
+        {
+            channel = new SIPUDPChannel(new IPEndPoint(engine.BindAddress, port));
+        }
+        catch (Exception ex) when (ex is ApplicationException or System.Net.Sockets.SocketException)
+        {
+            throw new InvalidOperationException(
+                $"内線 {number} の SIP のポート（{new IPEndPoint(engine.BindAddress, port)}）を開けません。ほかで使われていないか確かめてください。", ex);
+        }
         _transport = new SIPTransport();
         _transport.AddSIPChannel(channel);
         Port = channel.Port;

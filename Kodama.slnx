@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Kodama.Core/Kodama.Core.csproj" />
+    <Project Path="src/Kodama.Mcp/Kodama.Mcp.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Kodama.Tests/Kodama.Tests.csproj" />
