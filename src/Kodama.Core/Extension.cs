@@ -67,6 +67,20 @@ public sealed class Extension : IAsyncDisposable
     /// <summary>保留にしている間に、相手から「保留でない」再 INVITE が来た。済んだら、保留を出し直す。</summary>
     private bool _reassertHold;
 
+    /// <summary>転送を頼んで、相手が通話を引き取るのを待っている（転送を頼んだ側）。</summary>
+    private bool _transferPending;
+
+    /// <summary>転送を頼まれて、転送先へかけている（転送を頼まれた側）。元の通話の Call-ID。無ければ null。</summary>
+    private string? _transferFromCallId;
+
+    /// <summary>転送先へかけている間に、元の相手が切った。</summary>
+    private bool _transferOriginGone;
+
+    /// <summary>転送先へかけている間に、自分で切った。転送先への発信の結果が出たら、残りを片付ける。</summary>
+    private bool _hangupAfterTransfer;
+
+    private const string TransferDone = "転送が済んだ（相手が通話を引き取った）";
+
     /// <summary>発信 1 回ぶん。取り消しの頼みを、発信を進めている側へ伝える。</summary>
     private sealed class DialAttempt(SIPCallDescriptor descriptor)
     {
@@ -274,12 +288,30 @@ public sealed class Extension : IAsyncDisposable
                 End($"発信がつながらなかった（{reason}）", ExtensionState.Dialing, ExtensionState.RingingOut);
             }
         };
+        _ua.OnCallHungup += _ =>
+        {
+            bool transferred;
+            lock (_lock) { transferred = _transferPending; }
+            End(transferred ? TransferDone : "相手が切った", Connected);
+        };
+        _ua.OnTransferRequested += OnTransferRequested;
+        _ua.OnTransferCallDescriptorCreated += (descriptor, _) =>
+        {
+            // 転送先への発信は、この内線からのものと名乗る（SIPUserAgent に任せると、名無しになる）。
+            if (descriptor != null)
+            {
+                descriptor.Username = Number;
+                descriptor.From = $"<{Uri}>";
+            }
+        };
+        _ua.OnTransferToTargetSuccessful += OnTransferSucceeded;
+        _ua.OnTransferToTargetFailed += OnTransferFailed;
+        _ua.OnTransferNotify += OnTransferNotify;
         _ua.ServerCallCancelled += (_, _) =>
         {
             lock (_lock) { _pendingIncoming = null; }
             End("着信: 相手が出る前に切った", ExtensionState.RingingIn);
         };
-        _ua.OnCallHungup += _ => End("相手が切った", Connected);
     }
 
     /// <summary>
@@ -342,17 +374,11 @@ public sealed class Extension : IAsyncDisposable
                 return false;
             }
 
-            if (_ua.IsCallActive)
+            if (_ua.Dialogue != null)
             {
                 // こちらは待ち受けから発信を始めたのに、SIPUserAgent には前の通話が残っている。片付けてから発信する。
                 _engine.Log(Number, "発信: SIPUserAgent に残っていた前の通話を片付けた");
-                try
-                {
-                    _ua.Hangup();
-                }
-                catch (Exception)
-                {
-                }
+                ClearUa();
             }
             var audio = CreateAudio();
             var call = _ua.Call(attempt.Descriptor, audio.Session);
@@ -492,13 +518,75 @@ public sealed class Extension : IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>転送先への発信を取り消す（準備が済む前だと失敗するので、少し置いてやり直す）。</summary>
+    private void CancelTransferCall(int tries)
+    {
+        try
+        {
+            _ua.Cancel();
+        }
+        catch (Exception)
+        {
+            if (tries < 20)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(20).ConfigureAwait(false);
+                    bool still;
+                    lock (_lock) { still = _hangupAfterTransfer; }
+                    if (still)
+                    {
+                        CancelTransferCall(tries + 1);
+                    }
+                });
+            }
+        }
+    }
+
+    /// <summary>
+    /// SIPUserAgent に残っている通話を片付ける。相手が先に切った通話（終わった印が付いたまま残る）は、
+    /// SIPUserAgent.Hangup では片付かず、次の発信が断られるので、いったん通話中に戻してから切る。
+    /// callId を渡したら、その通話が残っているときだけ片付ける。
+    /// </summary>
+    private void ClearUa(string? callId = null)
+    {
+        try
+        {
+            var dialogue = _ua.Dialogue;
+            if (dialogue == null || (callId != null && dialogue.CallId != callId))
+            {
+                return;
+            }
+            if (dialogue.DialogueState != SIPDialogueStateEnum.Confirmed)
+            {
+                dialogue.DialogueState = SIPDialogueStateEnum.Confirmed;
+            }
+            _ua.Hangup();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     private void HangupCore()
     {
         // 先にわけを記録して状態を戻す（SIPSorcery は、自分で切ったときも OnCallHungup などを呼ぶ）。
         // 状態を変えられた呼び出しだけが SIP を送るので、同時に呼ばれても 1 回だけ切る。
+        bool transferring;
+        lock (_lock) { transferring = _transferFromCallId != null; }
         if (End("自分で切った", Connected))
         {
-            _ua.Hangup();
+            if (transferring)
+            {
+                // 転送先へかけている間は、SIPUserAgent.Hangup が効かない（かけている途中の発信を見てしまう）。
+                // 転送先への発信を取り消し、その結果が出たところ（OnTransferFailed・OnTransferSucceeded）で切る。
+                lock (_lock) { _hangupAfterTransfer = true; }
+                CancelTransferCall(0);
+            }
+            else
+            {
+                _ua.Hangup();
+            }
         }
         else if (!CancelDial() && End("着信を断った", ExtensionState.RingingIn))
         {
@@ -601,6 +689,18 @@ public sealed class Extension : IAsyncDisposable
     /// </summary>
     private void OnDialogRequest(SIPRequest request)
     {
+        if (request.Method == SIPMethodsEnum.BYE)
+        {
+            // 転送先へかけている間に、元の相手が切った（SIPUserAgent は、この間の切断を知らせてこない）。
+            lock (_lock)
+            {
+                if (_transferFromCallId != null && _transferFromCallId == request.Header.CallId)
+                {
+                    _transferOriginGone = true;
+                }
+            }
+            return;
+        }
         var isInvite = request.Method == SIPMethodsEnum.INVITE;
         if ((!isInvite && request.Method != SIPMethodsEnum.ACK) || string.IsNullOrEmpty(request.Header.To?.ToTag))
         {
@@ -610,6 +710,7 @@ public sealed class Extension : IAsyncDisposable
         bool wasHeld;
         bool reassert;
         var remoteHold = false;
+        var transferFailed = false;
         lock (_lock)
         {
             if (Array.IndexOf(Connected, _state) < 0 || _ua.Dialogue?.CallId != request.Header.CallId)
@@ -625,6 +726,13 @@ public sealed class Extension : IAsyncDisposable
                 // 相手も保留の向きのときは出し直さない（互いに出し直し続けないように）。
                 _reassertHold = _localHold && !remoteHold;
                 reassert = false;
+                if (_transferPending && wasHeld && !remoteHold)
+                {
+                    // 転送を頼んだ相手は、転送先へかけている間こちらを保留にする。保留を解いてきたなら、
+                    // 転送先につながらず、こちらとの通話に戻ってきた。
+                    _transferPending = false;
+                    transferFailed = true;
+                }
             }
             else
             {
@@ -633,6 +741,10 @@ public sealed class Extension : IAsyncDisposable
             }
         }
 
+        if (transferFailed)
+        {
+            _engine.Log(Number, "転送先につながらなかった（相手が通話に戻ってきた）");
+        }
         // 受け取りのスレッドを止めない。
         if (isInvite && remoteHold != wasHeld)
         {
@@ -728,6 +840,186 @@ public sealed class Extension : IAsyncDisposable
             }
             _engine.Log(Number, text);
             TryTransition(target, Connected);
+        }
+    }
+
+    /// <summary>
+    /// 通話の相手を、ほかの発信先へ転送する（ブラインド転送。転送先が出るのを待たずに渡す）。
+    /// 相手が転送を受け付けたら true、受け付けなければ false（どちらも、この時点では通話は続いている）。
+    /// 受け付けたあと、相手が転送先とつながって通話を引き取ると、この内線は待ち受けに戻る
+    /// （LastEndReason は「転送が済んだ…」）。転送先が出なかった・断ったときは、相手との通話に戻る。
+    /// 発信先が分からない・つながっていないときは、例外を出す。
+    /// </summary>
+    public async Task<bool> TransferAsync(string destination, TimeSpan? timeout = null, CancellationToken cancel = default)
+    {
+        ThrowIfDisposed();
+        var uri = _engine.ResolveDestination(destination, this);
+        var wait = timeout ?? TimeSpan.FromSeconds(10);
+        if (wait < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
+        }
+        lock (_lock)
+        {
+            if (Array.IndexOf(Connected, _state) < 0)
+            {
+                throw new InvalidOperationException($"内線 {Number} は通話中ではないので、転送できません（今は {_state}）。");
+            }
+            // 相手は、転送先とつながったとたんに切ってくる（返事より先に届くこともある）ので、先に印を付ける。
+            _transferPending = true;
+        }
+
+        _engine.Log(Number, $"転送を頼む: {uri}");
+        var ok = false;
+        try
+        {
+            ok = await _ua.BlindTransfer(SIPURI.ParseSIPURI(uri), wait, cancel).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _engine.Log(Number, $"転送で失敗した（{ex.Message}）");
+        }
+        finally
+        {
+            if (!ok)
+            {
+                lock (_lock) { _transferPending = false; }
+            }
+        }
+        _engine.Log(Number, ok ? "転送を相手が受け付けた" : "転送を相手が受け付けなかった");
+        return ok;
+    }
+
+    /// <summary>転送を頼まれた（相手から REFER が来た）。通話中なら受ける。</summary>
+    private bool OnTransferRequested(SIPUserField? referTo, string? referredBy)
+    {
+        bool accept;
+        lock (_lock)
+        {
+            // 自分自身への転送は受けない（自分にかけることになる）。
+            accept = Array.IndexOf(Connected, _state) >= 0 && _transferFromCallId == null
+                && Volatile.Read(ref _disposed) == 0
+                && !string.Equals(referTo?.URI?.ToString(), Uri, StringComparison.OrdinalIgnoreCase);
+            if (accept)
+            {
+                _transferFromCallId = _ua.Dialogue?.CallId ?? "";
+                _transferOriginGone = false;
+            }
+        }
+        _engine.Log(Number, $"転送を頼まれた: {referTo?.URI}" + (accept ? "" : "（今は受けられないので断った）"));
+        return accept;
+    }
+
+    /// <summary>転送先につながった。これからの相手は転送先。</summary>
+    private void OnTransferSucceeded(SIPUserField? target)
+    {
+        bool connected;
+        lock (_holdLock)
+        {
+            lock (_lock)
+            {
+                connected = Array.IndexOf(Connected, _state) >= 0;
+                _transferFromCallId = null;
+                _transferOriginGone = false;
+                _hangupAfterTransfer = false;
+                if (connected)
+                {
+                    _remoteParty = target?.URI?.ToString() ?? _remoteParty;
+                    _localHold = false;
+                    _remoteHold = false;
+                    _reassertHold = false;
+                    _transferPending = false;
+                    _dtmfReceived.Clear();
+                    if (_audio != null)
+                    {
+                        _audio.Mode = SendMode.Tone;
+                    }
+                }
+            }
+            if (connected)
+            {
+                _engine.Log(Number, $"転送先につながった: {target?.URI}");
+                TryTransition(ExtensionState.InCall, Connected);
+                return;
+            }
+        }
+        // 転送先へかけている間に、こちらは切っていた。転送先との通話も切る。
+        _engine.Log(Number, $"転送先につながったが、もう切っていたので切る: {target?.URI}");
+        try
+        {
+            _ua.Hangup();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>転送先につながらなかった。元の相手がまだいれば、その通話に戻る。</summary>
+    private void OnTransferFailed(SIPUserField? target)
+    {
+        bool gone;
+        bool hungUp;
+        lock (_lock)
+        {
+            gone = _transferOriginGone;
+            hungUp = _hangupAfterTransfer;
+            _transferFromCallId = null;
+            _transferOriginGone = false;
+            _hangupAfterTransfer = false;
+        }
+        _engine.Log(Number, $"転送先につながらなかった: {target?.URI}");
+        if (gone)
+        {
+            End("転送先につながらず、元の相手も切っていた", Connected);
+        }
+        if (gone || hungUp)
+        {
+            // 元の通話を片付ける。SIPUserAgent は、このあと元の相手の保留を解こうとするので、それが済むのを少し待つ
+            // （自分で切ったときは、相手に「保留が解けた→切れた」の順で届く）。
+            var callId = _ua.Dialogue?.CallId;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(100).ConfigureAwait(false);
+                ClearUa(callId);
+            });
+        }
+    }
+
+    /// <summary>
+    /// 転送の進みの知らせ（NOTIFY）を受けた（転送を頼んだ側）。PBX は、転送先につながったかをこれで知らせる。
+    /// つながったなら、こちらから切る。つながらなかったなら、通話は続く。
+    /// </summary>
+    private void OnTransferNotify(string? sipFrag)
+    {
+        var code = SipFrag.StatusOf(sipFrag);
+        bool pending;
+        lock (_lock) { pending = _transferPending; }
+        _engine.Log(Number, $"転送の進み: {(code?.ToString() ?? "(読めない知らせ)")}");
+        if (!pending || code == null)
+        {
+            return;
+        }
+        if (code is >= 200 and < 300)
+        {
+            if (End(TransferDone, Connected))
+            {
+                try
+                {
+                    _ua.Hangup();
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+        else if (code >= 300)
+        {
+            lock (_lock) { _transferPending = false; }
+            _engine.Log(Number, $"転送先につながらなかった（{code}）。通話は続いている");
         }
     }
 
@@ -954,6 +1246,14 @@ public sealed class Extension : IAsyncDisposable
         var from = invite.Header.From?.FromURI?.ToString() ?? "(不明)";
         var callId = invite.Header.CallId ?? "";
 
+        if (!string.IsNullOrEmpty(invite.Header.To?.ToTag))
+        {
+            // 通話の続きの INVITE（保留・解除など）なのに、こちらにその通話が無い（もう切った）。新しい着信ではない。
+            _engine.Log(Number, $"知らない通話の続きの INVITE を断った: {from}");
+            _ = SendResponseAsync(invite, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist);
+            return;
+        }
+
         if (!DecideInvite(callId))
         {
             // 話し中。486 は RejectIfBusy が返す（ここでは何もしない）。
@@ -1033,6 +1333,18 @@ public sealed class Extension : IAsyncDisposable
         return SendBusyAsync(request, request.Header.From?.FromURI?.ToString() ?? "(不明)");
     }
 
+    private async Task SendResponseAsync(SIPRequest request, SIPResponseStatusCodesEnum status)
+    {
+        try
+        {
+            await _transport.SendResponseAsync(SIPResponse.GetResponse(request, status, null)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _engine.Log(Number, $"返事（{(int)status}）を送れなかった: {ex.Message}");
+        }
+    }
+
     private async Task SendBusyAsync(SIPRequest request, string from)
     {
         try
@@ -1082,6 +1394,9 @@ public sealed class Extension : IAsyncDisposable
             _localHold = false;
             _remoteHold = false;
             _reassertHold = false;
+            _transferPending = false;
+            _transferFromCallId = null;
+            _transferOriginGone = false;
         }
         if (!TryTransition(ExtensionState.Idle, from))
         {

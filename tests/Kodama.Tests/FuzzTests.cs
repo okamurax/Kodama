@@ -69,7 +69,13 @@ public class FuzzTests : EngineTestBase
                         log.Add($"{step}: {ext.Number} Resume");
                         await ext.ResumeAsync().WaitAsync(Wait);
                     }
-                    else if (op < 91)
+                    else if (op < 89)
+                    {
+                        var to = rng.Next(5) == 0 ? RandomText(rng, rng.Next(0, 6)) : exts[rng.Next(exts.Length)].Number;
+                        log.Add($"{step}: {ext.Number} Transfer({Show(to)})");
+                        await ext.TransferAsync(to, TimeSpan.FromSeconds(3)).WaitAsync(Wait);
+                    }
+                    else if (op < 94)
                     {
                         var digits = rng.Next(4) == 0 ? RandomText(rng, rng.Next(0, 4)) : "0123456789*#ABCD"[rng.Next(16)].ToString();
                         log.Add($"{step}: {ext.Number} SendDtmf({Show(digits)})");
@@ -124,8 +130,9 @@ public class FuzzTests : EngineTestBase
                 var ext = exts[rng.Next(exts.Length)];
                 try
                 {
-                    switch (rng.Next(7))
+                    switch (rng.Next(8))
                     {
+                        case 7: await ext.TransferAsync(exts[rng.Next(exts.Length)].Number, TimeSpan.FromSeconds(3)); break;
                         case 0: case 1: dials.Add(ext.Dial(exts[rng.Next(exts.Length)].Number)); break;
                         case 2: case 3: await ext.AnswerAsync(); break;
                         case 4: await ext.HoldAsync(); break;
