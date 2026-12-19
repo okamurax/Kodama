@@ -253,7 +253,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         var code = await CliApp.RunAsync([], new StringReader("nope\nadd_extension 101\nexit\n"), o, new StringWriter(), interactive: true)
             .WaitAsync(Wait);
         Assert.Equal(1, code);
-        Assert.Equal(3, o.ToString().Split("kodama> ").Length - 1);
+        Assert.Equal(3, o.ToString().Split(new[] { "kodama> " }, StringSplitOptions.None).Length - 1);
         Assert.Contains("\"number\":\"101\"", o.ToString());
     }
 
@@ -263,7 +263,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         var path = Path.Combine(Path.GetTempPath(), $"kodama-cli-{Guid.NewGuid():N}.txt");
         try
         {
-            await File.WriteAllTextAsync(path, "# 内線を 2 台\nadd_extension 101\nadd_extension 102\nlist_extensions\n", new UTF8Encoding(false));
+            File.WriteAllText(path, "# 内線を 2 台\nadd_extension 101\nadd_extension 102\nlist_extensions\n", new UTF8Encoding(false));
             var (code, stdout, _) = await AppAsync("", "-f", path);
             Assert.Equal(0, code);
             Assert.Equal(3, stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
@@ -317,21 +317,23 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task 本物のプロセスで_標準入力からコマンドを読んで動く()
     {
-        var info = new ProcessStartInfo("dotnet")
+        var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "kodama.exe"))
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "kodama.dll"));
         using var process = Process.Start(info)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         try
         {
-            await process.StandardInput.WriteAsync(
-                "add_extension 101\nadd_extension 102\ndial 101 102\nwait_for_state 102 RingingIn\nanswer 102\n" +
-                "wait_for_tone 102 fromExtension=101\nget_events contains=応答\nhold 999\nlist_extensions\n");
-            process.StandardInput.Close();
+            // .NET Framework には StandardInputEncoding がないので、UTF-8 で書く口を自分で作る（閉じると標準入力も閉じる）。
+            using (var input = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)))
+            {
+                await input.WriteAsync(
+                    "add_extension 101\nadd_extension 102\ndial 101 102\nwait_for_state 102 RingingIn\nanswer 102\n" +
+                    "wait_for_tone 102 fromExtension=101\nget_events contains=応答\nhold 999\nlist_extensions\n");
+            }
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
         }
         finally

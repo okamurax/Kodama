@@ -311,7 +311,7 @@ internal sealed class CallAudio
                     sent++;
                 }
                 var wait = (sent * Tones.FrameMs) - pace.ElapsedMilliseconds;
-                await Task.Delay((int)Math.Clamp(wait, 1, Tones.FrameMs), token).ConfigureAwait(false);
+                await Task.Delay((int)Math.Min(Math.Max(wait, 1), Tones.FrameMs), token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)

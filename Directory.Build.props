@@ -1,0 +1,20 @@
+<Project>
+
+  <!--
+    全プロジェクト共通。Kodama は .NET Framework 4.8 で動かす（Windows 11 に最初から入っている版。4.8.1 の PC でも動く）。
+    LangVersion を 12 に固定するのは、.NET 8 SDK でもビルドできるようにするため。
+  -->
+  <PropertyGroup>
+    <LangVersion>12</LangVersion>
+  </PropertyGroup>
+
+  <!-- .NET Framework 4.8 にない新しい API と言語機能を補う（ソースとして取り込まれ、DLL は増えない）。
+       8.0 以降の Polyfill は C# 13 以降の書き方を使うので、C# 12 で読める 7.33.0 にとどめる。 -->
+  <ItemGroup>
+    <PackageReference Include="Polyfill" Version="7.33.0">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+</Project>

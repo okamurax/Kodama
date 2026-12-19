@@ -8,7 +8,7 @@ public static class SipFrag
     /// </summary>
     public static int? StatusOf(string? sipFrag)
     {
-        if (string.IsNullOrEmpty(sipFrag))
+        if (sipFrag is null or "")
         {
             return null;
         }

@@ -274,8 +274,7 @@ public class AudioCallTests : EngineTestBase
             var samples = ReadWav(pathA, out var rate);
             Assert.Equal(8000, rate);
             Assert.InRange(samples.Length, 8000 / 4, 8000 * 10);
-            var middle = samples.AsSpan(samples.Length / 2, Tones.FrameSamples);
-            Assert.Equal(b.ToneHz, Tones.Detect(middle));
+            Assert.Equal(b.ToneHz, Tones.Detect(samples.AsSpan(samples.Length / 2, Tones.FrameSamples)));
             Assert.Equal(a.ToneHz, Tones.Detect(ReadWav(pathB, out _).AsSpan(800, Tones.FrameSamples)));
 
             // 録音をやめると、次の通話では残さない。
@@ -379,8 +378,8 @@ public class AudioCallTests : EngineTestBase
     private static short[] ReadWav(string path, out int sampleRate)
     {
         var bytes = File.ReadAllBytes(path);
-        Assert.Equal("RIFF"u8.ToArray(), bytes[..4]);
-        Assert.Equal("WAVE"u8.ToArray(), bytes[8..12]);
+        Assert.Equal("RIFF"u8.ToArray(), bytes.Take(4).ToArray());
+        Assert.Equal("WAVE"u8.ToArray(), bytes.Skip(8).Take(4).ToArray());
         Assert.Equal((uint)(bytes.Length - 8), BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)));
         sampleRate = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(24));
         var dataBytes = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(40));

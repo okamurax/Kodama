@@ -121,7 +121,7 @@ public class SdpHoldTests
                 }
             }
             var direction = SdpHold.DirectionOf(text.ToString());
-            Assert.True(Enum.IsDefined(direction));
+            Assert.True(Enum.IsDefined(typeof(SdpDirection), direction));
         }
     }
 

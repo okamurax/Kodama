@@ -1,3 +1,4 @@
+using System.Diagnostics; // .NET Framework 4.8 では、Polyfill の TaskCompletionSource（引数なし）がここにある。
 using System.Net;
 using Kodama.Core.Audio;
 using SIPSorcery.SIP;
@@ -65,7 +66,10 @@ public sealed class Extension : IAsyncDisposable
     /// </summary>
     public async Task<bool> WaitForRegistrationAsync(TimeSpan timeout, CancellationToken cancel = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(GetType().FullName);
+        }
         if (timeout < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
@@ -127,7 +131,7 @@ public sealed class Extension : IAsyncDisposable
     {
         // ホスト名・IP アドレス・ポートに使う字だけ（空白や改行などが SIP のメッセージに混ざらないように）。
         if (string.IsNullOrWhiteSpace(account.Server) || account.Server.Length > SipAccount.MaxServerLength
-            || !account.Server.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or ':' or '[' or ']')
+            || !account.Server.All(c => NetFx.IsAsciiLetterOrDigit(c) || c is '.' or '-' or ':' or '[' or ']')
             || !PhoneEngine.IsValidHostPort(account.Server))
         {
             throw new ArgumentException("PBX の場所は、ホスト名か IP アドレス（ポートを付けるなら「ホスト:ポート」）で書いてください。", nameof(account));
@@ -183,7 +187,7 @@ public sealed class Extension : IAsyncDisposable
     /// <summary>内線番号に使える字か（英数字と * # . _ + - を 1〜32 字）。</summary>
     public static bool IsValidNumber(string? number)
     {
-        if (string.IsNullOrEmpty(number) || number.Length > MaxNumberLength)
+        if (number is null or "" || number.Length > MaxNumberLength)
         {
             return false;
         }
@@ -283,7 +287,7 @@ public sealed class Extension : IAsyncDisposable
     internal static async Task<IPEndPoint> ResolveServerAsync(string server, System.Net.Sockets.AddressFamily family)
     {
         const int defaultPort = 5060;
-        if (IPEndPoint.TryParse(server, out var literal))
+        if (NetFx.TryParseIPEndPoint(server, out var literal))
         {
             return literal.Port == 0 ? new IPEndPoint(literal.Address, defaultPort) : literal;
         }

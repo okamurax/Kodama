@@ -234,7 +234,7 @@ public class RegistrationTests(ITestOutputHelper output) : EngineTestBase(output
             }
             // 通ったなら、中身はまともで、SIP に余計な行を混ぜられない。
             passed++;
-            Assert.All(account.Server, c => Assert.True(char.IsAsciiLetterOrDigit(c) || ".-:[]".Contains(c)));
+            Assert.All(account.Server, c => Assert.True(NetFxShims.IsAsciiLetterOrDigit(c) || ".-:[]".Contains(c)));
             Assert.True(Extension.IsValidNumber(account.User));
             Assert.InRange(account.ExpirySeconds, SipAccount.MinExpirySeconds, SipAccount.MaxExpirySeconds);
         }

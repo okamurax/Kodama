@@ -22,7 +22,7 @@ public static class SdpHold
     /// </summary>
     public static SdpDirection DirectionOf(string? sdp)
     {
-        if (string.IsNullOrEmpty(sdp))
+        if (sdp is null or "")
         {
             return SdpDirection.SendRecv;
         }

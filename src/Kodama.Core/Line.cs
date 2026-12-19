@@ -1,3 +1,4 @@
+using System.Diagnostics; // .NET Framework 4.8 では、Polyfill の TaskCompletionSource（引数なし）がここにある。
 using System.Net;
 using Kodama.Core.Audio;
 using SIPSorcery.SIP;
@@ -172,7 +173,10 @@ public sealed class Line
     /// <summary>相手の内線の識別トーンが聞こえるまで待つ（相手の音が届いていることの確認）。</summary>
     public Task<AudioStatus?> WaitToHearAsync(Extension other, TimeSpan timeout, CancellationToken cancel = default)
     {
-        ArgumentNullException.ThrowIfNull(other);
+        if (other is null)
+        {
+            throw new ArgumentNullException(nameof(other));
+        }
         return WaitForToneAsync(other.ToneHz, timeout, cancel);
     }
 
@@ -864,7 +868,10 @@ public sealed class Line
     public async Task<bool> AttendedTransferAsync(Line other, TimeSpan? timeout = null, CancellationToken cancel = default)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(other);
+        if (other is null)
+        {
+            throw new ArgumentNullException(nameof(other));
+        }
         if (ReferenceEquals(other, this) || !ReferenceEquals(other.Owner, Owner))
         {
             throw new ArgumentException("取次ぎ転送の相手は、同じ内線のほかの回線です。", nameof(other));
@@ -1145,7 +1152,7 @@ public sealed class Line
     /// <summary>DTMF に使える字か（0〜9・*・#・A〜D。小文字の a〜d も）。</summary>
     public static bool IsValidDtmf(string? digits)
     {
-        if (string.IsNullOrEmpty(digits) || digits.Length > MaxDtmfLength)
+        if (digits is null or "" || digits.Length > MaxDtmfLength)
         {
             return false;
         }
@@ -1169,7 +1176,10 @@ public sealed class Line
     public async Task SendDtmfAsync(string digits, CancellationToken cancel = default)
     {
         ThrowIfDisposed();
-        ArgumentNullException.ThrowIfNull(digits);
+        if (digits is null)
+        {
+            throw new ArgumentNullException(nameof(digits));
+        }
         if (!IsValidDtmf(digits))
         {
             throw new ArgumentException(
@@ -1229,7 +1239,10 @@ public sealed class Line
     /// </summary>
     public async Task<string> WaitForDtmfAsync(string digits, TimeSpan timeout, CancellationToken cancel = default)
     {
-        ArgumentNullException.ThrowIfNull(digits);
+        if (digits is null)
+        {
+            throw new ArgumentNullException(nameof(digits));
+        }
         if (timeout < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
@@ -1282,7 +1295,10 @@ public sealed class Line
     public async Task<ExtensionState> WaitForStateAsync(
         Func<ExtensionState, bool> match, TimeSpan timeout, CancellationToken cancel = default)
     {
-        ArgumentNullException.ThrowIfNull(match);
+        if (match is null)
+        {
+            throw new ArgumentNullException(nameof(match));
+        }
         if (timeout < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");

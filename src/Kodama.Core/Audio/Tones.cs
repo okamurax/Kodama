@@ -118,7 +118,10 @@ public static class Tones
 
         public short[] Next(int count = FrameSamples)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(count);
+            if (count < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(count), count, "0 以上にしてください。");
+            }
             var samples = new short[count];
             for (var i = 0; i < count; i++)
             {

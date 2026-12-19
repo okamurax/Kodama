@@ -43,11 +43,14 @@ SIP と RTP は [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) を�
 
 ## 動かし方
 
-.NET 10 以降の SDK が要る。
+.NET Framework 4.8 で動く（Windows 11 に最初から入っている版。4.8.1 の PC でも動く）。動かす PC に .NET を入れる必要はない。
+ビルドには .NET 8 以降の SDK が要る。
 
 ```
-dotnet test
+dotnet test tests/Kodama.Tests
 ```
+
+.NET 9.0.200 以降の SDK なら、ソリューション（`Kodama.slnx`）を読めるので `dotnet test` だけでよい。
 
 Asterisk は要らない（内線同士を、この PC の中で直接つなぐ）。
 
@@ -80,11 +83,11 @@ await a.HangupAsync();
 
 ## AI から使う（MCP）
 
-ビルドしてできる `Kodama.Mcp.dll` を、MCP のクライアントに登録する（標準入出力でつなぐ）。Claude Code なら:
+ビルドしてできる `Kodama.Mcp.exe` を、MCP のクライアントに登録する（標準入出力でつなぐ）。Claude Code なら:
 
 ```
 dotnet build -c Release
-claude mcp add kodama -- dotnet <このフォルダ>/src/Kodama.Mcp/bin/Release/net10.0/Kodama.Mcp.dll
+claude mcp add kodama -- <このフォルダ>/src/Kodama.Mcp/bin/Release/net48/Kodama.Mcp.exe
 ```
 
 `--bind アドレス` を付けると、SIP と RTP をそのアドレスで待ち受ける（省けば 127.0.0.1 で、この PC の中だけ）。

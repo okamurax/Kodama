@@ -339,8 +339,8 @@ public class FuzzTests : EngineTestBase
             Encoding.ASCII.GetBytes("INVITE sip:102@127.0.0.1 SIP/2.0\r\nContent-Length: -1\r\n\r\n"),
             Encoding.ASCII.GetBytes("INVITE sip:102@127.0.0.1 SIP/2.0\r\nCSeq: 99999999999999999999 INVITE\r\n\r\n"),
             Encoding.ASCII.GetBytes("INVITE sip:102@127.0.0.1 SIP/2.0\r\nVia: " + new string('v', 60000) + "\r\n\r\n"),
-            invite[..(invite.Length / 2)],
-            invite[..1],
+            invite.Take(invite.Length / 2).ToArray(),
+            invite.Take(1).ToArray(),
             [.. invite, .. invite],                           // 2 通がつながったもの
         ];
         foreach (var p in packets)
@@ -424,7 +424,7 @@ public class FuzzTests : EngineTestBase
                 return junk;
             }
             case 1: // 途中で切れている
-                return Encoding.UTF8.GetBytes(text)[..rng.Next(0, text.Length)];
+                return Encoding.UTF8.GetBytes(text).Take(rng.Next(0, text.Length)).ToArray();
             case 2: // バイトをいくつか化けさせる
             {
                 var bytes = Encoding.UTF8.GetBytes(text);
@@ -436,7 +436,7 @@ public class FuzzTests : EngineTestBase
             }
             case 3: // 行を抜く
             {
-                var lines = text.Split("\r\n").ToList();
+                var lines = text.Split(new[] { "\r\n" }, StringSplitOptions.None).ToList();
                 for (var n = rng.Next(1, 4); n > 0 && lines.Count > 1; n--)
                 {
                     lines.RemoveAt(rng.Next(lines.Count));
@@ -445,7 +445,7 @@ public class FuzzTests : EngineTestBase
             }
             case 4: // 行を重ねる・入れ替える
             {
-                var lines = text.Split("\r\n").ToList();
+                var lines = text.Split(new[] { "\r\n" }, StringSplitOptions.None).ToList();
                 for (var n = rng.Next(1, 6); n > 0; n--)
                 {
                     lines.Insert(rng.Next(lines.Count), lines[rng.Next(lines.Count)]);
@@ -466,7 +466,7 @@ public class FuzzTests : EngineTestBase
             }
             case 7: // ヘッダーの値をでたらめにする
             {
-                var lines = text.Split("\r\n");
+                var lines = text.Split(new[] { "\r\n" }, StringSplitOptions.None);
                 var i = rng.Next(1, 10);
                 var colon = lines[i].IndexOf(':');
                 if (colon > 0)

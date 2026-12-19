@@ -135,10 +135,11 @@ internal sealed class FakePbx : IAsyncDisposable
         var forward = request.Copy();
         forward.URI = contact.CopyOf();
         // Via の印は、元の印から決める（再送・ACK・CANCEL が、同じやり取りのものと分かるように）。
-        var branch = "z9hG4bK" + Convert.ToHexString(
-            SHA1.HashData(Encoding.ASCII.GetBytes(request.Header.Vias.TopViaHeader.Branch)))[..24];
+        using var sha1 = SHA1.Create();
+        var hash = sha1.ComputeHash(Encoding.ASCII.GetBytes(request.Header.Vias.TopViaHeader.Branch));
+        var branch = "z9hG4bK" + BitConverter.ToString(hash).Replace("-", "")[..24];
         forward.Header.Vias.PushViaHeader(new SIPViaHeader(_local, branch));
-        await _transport.SendRequestAsync(new SIPEndPoint(SIPProtocolsEnum.udp, IPEndPoint.Parse(contact.Host)), forward);
+        await _transport.SendRequestAsync(new SIPEndPoint(SIPProtocolsEnum.udp, NetFxShims.ParseEndPoint(contact.Host)), forward);
     }
 
     /// <summary>取り次いだ要求への答えを、自分の Via を外して、元の送り手へ返す。</summary>
@@ -193,6 +194,6 @@ internal sealed class FakePbx : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         _transport.Shutdown();
-        return ValueTask.CompletedTask;
+        return default;
     }
 }

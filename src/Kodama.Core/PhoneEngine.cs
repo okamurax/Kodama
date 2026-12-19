@@ -56,7 +56,7 @@ public sealed class PhoneEngine : IAsyncDisposable
             return null;
         }
         // 内線番号の * と # は、ファイルの名前に使えないので置き換える。
-        var safe = new string(number.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '+' or '-' ? c : '_').ToArray());
+        var safe = new string(number.Select(c => NetFx.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '+' or '-' ? c : '_').ToArray());
         var serial = Interlocked.Increment(ref _recordingSerial);
         return Path.Combine(dir, $"{DateTime.Now:yyyyMMdd-HHmmss}-{serial:0000}-{safe}-rx.wav");
     }
@@ -97,7 +97,10 @@ public sealed class PhoneEngine : IAsyncDisposable
     /// </summary>
     public Extension AddExtension(string number, int port = 0, int lines = 1, SipAccount? account = null)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(GetType().FullName);
+        }
         if (!Extension.IsValidNumber(number))
         {
             throw new ArgumentException(

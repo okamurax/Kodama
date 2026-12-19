@@ -253,7 +253,7 @@ public class AudioPartsTests
                     for (var k = 0; k < samples.Length; k++) { samples[k] = (short)rng.Next(short.MinValue, short.MaxValue + 1); }
                     break;
                 case 1:
-                    Array.Fill(samples, (short)rng.Next(short.MinValue, short.MaxValue + 1));
+                    samples.AsSpan().Fill((short)rng.Next(short.MinValue, short.MaxValue + 1));
                     break;
                 case 2:
                     samples = Sine(rng.Next(1, 4000), samples.Length, rng.Next(0, 32768), rng.NextDouble() * 6);
@@ -480,9 +480,9 @@ public class AudioPartsTests
         var wav = new WavWriter(stream);
         var bytes = stream.ToArray();
         Assert.Equal(44, bytes.Length);
-        Assert.Equal("RIFF"u8.ToArray(), bytes[..4]);
-        Assert.Equal("WAVEfmt "u8.ToArray(), bytes[8..16]);
-        Assert.Equal("data"u8.ToArray(), bytes[36..40]);
+        Assert.Equal("RIFF"u8.ToArray(), bytes.Take(4).ToArray());
+        Assert.Equal("WAVEfmt "u8.ToArray(), bytes.Skip(8).Take(8).ToArray());
+        Assert.Equal("data"u8.ToArray(), bytes.Skip(36).Take(4).ToArray());
         Assert.Equal((36u, 8000u, 0u, 44), Header(stream));
         Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(20)));   // PCM
         Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(22)));   // モノラル

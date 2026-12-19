@@ -13,7 +13,7 @@ namespace Kodama.Tests;
 public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
-    private static readonly string ServerDll = Path.Combine(AppContext.BaseDirectory, "Kodama.Mcp.dll");
+    private static readonly string ServerExe = Path.Combine(AppContext.BaseDirectory, "Kodama.Mcp.exe");
 
     private static readonly string[] ToolNames =
     [
@@ -26,12 +26,11 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        Assert.True(File.Exists(ServerDll), "MCP サーバーがビルドされていない: " + ServerDll);
+        Assert.True(File.Exists(ServerExe), "MCP サーバーがビルドされていない: " + ServerExe);
         var transport = new StdioClientTransport(new StdioClientTransportOptions
         {
             Name = "kodama",
-            Command = "dotnet",
-            Arguments = [ServerDll],
+            Command = ServerExe,
             StandardErrorLines = line => { try { output.WriteLine("[サーバー] " + line); } catch (InvalidOperationException) { } },
         });
         _client = await McpClient.CreateAsync(transport).WaitAsync(Wait);
@@ -261,15 +260,11 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
     [InlineData("--bind", "not-an-address")]
     public async Task 分からない引数では_起動せずに使い方を出す(params string[] args)
     {
-        var info = new ProcessStartInfo("dotnet")
+        // .NET Framework には ArgumentList がない。テストの引数は空白も引用符も含まないので、空白でつなぐだけでよい。
+        var info = new ProcessStartInfo(ServerExe, string.Join(" ", args))
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
         };
-        info.ArgumentList.Add(ServerDll);
-        foreach (var arg in args)
-        {
-            info.ArgumentList.Add(arg);
-        }
         using var process = Process.Start(info)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();

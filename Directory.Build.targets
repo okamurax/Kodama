@@ -1,0 +1,11 @@
+<Project>
+
+  <!-- Polyfill の RandomPolyfill.cs は C# 13 の書き方（Lock 型の lock）を使うので、ビルドから外す。
+       Random の新しいメソッドは使っていない。 -->
+  <Target Name="KodamaRemoveCSharp13Polyfills" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Compile Remove="@(Compile)" Condition="'%(Filename)' == 'RandomPolyfill'" />
+    </ItemGroup>
+  </Target>
+
+</Project>

@@ -457,20 +457,21 @@ public static class PhoneTools
     private static HashSet<ExtensionState> ParseStates(string? states)
     {
         var set = new HashSet<ExtensionState>();
-        foreach (var part in (states ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var part in (states ?? "").Split(',').Select(p => p.Trim()).Where(p => p.Length > 0))
         {
             // 数字は受けない（Enum.TryParse は「3」も読んでしまう）。
-            if (part.Length > 20 || !char.IsAsciiLetter(part[0])
-                || !Enum.TryParse<ExtensionState>(part, ignoreCase: true, out var state) || !Enum.IsDefined(state))
+            if (part.Length > 20 || part[0] is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z'))
+                || !Enum.TryParse<ExtensionState>(part, ignoreCase: true, out var state)
+                || !Enum.IsDefined(typeof(ExtensionState), state))
             {
                 throw new ArgumentException(
-                    "states に使えるのは " + string.Join("・", Enum.GetNames<ExtensionState>()) + " です（コンマで区切って並べてよい）。");
+                    "states に使えるのは " + string.Join("・", Enum.GetNames(typeof(ExtensionState))) + " です（コンマで区切って並べてよい）。");
             }
             set.Add(state);
         }
         if (set.Count == 0)
         {
-            throw new ArgumentException("states が空です。" + string.Join("・", Enum.GetNames<ExtensionState>()) + " のどれかを指定してください。");
+            throw new ArgumentException("states が空です。" + string.Join("・", Enum.GetNames(typeof(ExtensionState))) + " のどれかを指定してください。");
         }
         return set;
     }

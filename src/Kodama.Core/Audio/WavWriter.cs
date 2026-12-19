@@ -32,7 +32,10 @@ public sealed class WavWriter : IDisposable
 
     public WavWriter(Stream stream, int sampleRate = Tones.SampleRate)
     {
-        ArgumentNullException.ThrowIfNull(stream);
+        if (stream is null)
+        {
+            throw new ArgumentNullException(nameof(stream));
+        }
         if (sampleRate <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, "サンプリング周波数は 1 以上です。");
@@ -70,7 +73,7 @@ public sealed class WavWriter : IDisposable
                 BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(i * 2), samples[i]);
             }
             _stream.Seek(0, SeekOrigin.End);
-            _stream.Write(bytes);
+            _stream.Write(bytes, 0, bytes.Length);
             _samples += samples.Length;
             WriteHeader();
         }
@@ -79,7 +82,8 @@ public sealed class WavWriter : IDisposable
     private void WriteHeader()
     {
         var dataBytes = (uint)(_samples * 2);
-        Span<byte> h = stackalloc byte[HeaderLength];
+        var header = new byte[HeaderLength];
+        var h = header.AsSpan();
         "RIFF"u8.CopyTo(h);
         BinaryPrimitives.WriteUInt32LittleEndian(h[4..], 36 + dataBytes);
         "WAVE"u8.CopyTo(h[8..]);
@@ -95,7 +99,7 @@ public sealed class WavWriter : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(h[40..], dataBytes);
 
         _stream.Seek(0, SeekOrigin.Begin);
-        _stream.Write(h);
+        _stream.Write(header, 0, header.Length);
         _stream.Flush();
     }
 
