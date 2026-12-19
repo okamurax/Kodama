@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using Kodama.Core.Audio;
 using SIPSorcery.SIP;
 
 namespace Kodama.Core;
@@ -19,6 +20,45 @@ public sealed class PhoneEngine : IAsyncDisposable
     private readonly ConcurrentQueue<ExtensionEvent> _events = new();
     private readonly ConcurrentQueue<SipTraceEntry> _sipTrace = new();
     private int _disposed;
+    private int _created;
+    private int _recordingSerial;
+    private string? _recordingDirectory;
+
+    /// <summary>
+    /// 受けた音を録音する WAV のファイルを置くフォルダ。null なら録音しない（既定）。次の通話から効く。
+    /// フォルダが無ければ作る。
+    /// </summary>
+    public string? RecordingDirectory
+    {
+        get => Volatile.Read(ref _recordingDirectory);
+        set
+        {
+            if (value != null)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    throw new ArgumentException("録音のフォルダが空です。", nameof(value));
+                }
+                value = Path.GetFullPath(value);
+                Directory.CreateDirectory(value);
+            }
+            Volatile.Write(ref _recordingDirectory, value);
+        }
+    }
+
+    /// <summary>録音のファイルの場所を決める（録音しないなら null）。名前は「日時-通し番号-内線-rx.wav」。</summary>
+    internal string? NewRecordingPath(string number)
+    {
+        var dir = RecordingDirectory;
+        if (dir == null)
+        {
+            return null;
+        }
+        // 内線番号の * と # は、ファイルの名前に使えないので置き換える。
+        var safe = new string(number.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '+' or '-' ? c : '_').ToArray());
+        var serial = Interlocked.Increment(ref _recordingSerial);
+        return Path.Combine(dir, $"{DateTime.Now:yyyyMMdd-HHmmss}-{serial:0000}-{safe}-rx.wav");
+    }
 
     /// <summary>内線が SIP を待ち受けるアドレス。既定はこの PC の中だけ（127.0.0.1）。</summary>
     public IPAddress BindAddress { get; }
@@ -65,7 +105,9 @@ public sealed class PhoneEngine : IAsyncDisposable
             throw new InvalidOperationException($"内線 {number} はもうあります。");
         }
 
-        var ext = new Extension(this, number, port);
+        // 識別トーンは、足した順に表から割り当てる（表を使い切ったら、初めに戻る）。
+        var tone = Tones.Table[(Interlocked.Increment(ref _created) - 1) % Tones.Table.Count];
+        var ext = new Extension(this, number, port, tone);
         if (!_extensions.TryAdd(number, ext))
         {
             ext.DisposeAsync().AsTask().GetAwaiter().GetResult();

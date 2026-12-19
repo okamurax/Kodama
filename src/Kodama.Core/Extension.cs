@@ -1,8 +1,7 @@
 using System.Net;
-using SIPSorcery.Media;
+using Kodama.Core.Audio;
 using SIPSorcery.SIP;
 using SIPSorcery.SIP.App;
-using SIPSorceryMedia.Abstractions;
 
 namespace Kodama.Core;
 
@@ -25,9 +24,25 @@ public sealed class Extension : IAsyncDisposable
     private ExtensionState _state = ExtensionState.Idle;
     private SIPServerUserAgent? _pendingIncoming;
     private string? _currentCallId;
+
+    /// <summary>
+    /// 着信の呼び出し（180）を相手が確かめる（PRACK）のが済んだら終わる。相手が確かめない方式なら null。
+    /// 済む前に応答すると、SIPSorcery が応答（200 OK）を送り損ねることがある（鳴った瞬間に出たとき）。
+    /// </summary>
+    private TaskCompletionSource? _prackDone;
+
+    /// <summary>応答の前に、呼び出しの確認（PRACK）を待つ長さの上限（ミリ秒）。</summary>
+    private const int PrackWaitMs = 1000;
+
+    /// <summary>覚えておく INVITE の判断の数（再送に同じ答えを返すため）。</summary>
+    private const int MaxRememberedInvites = 64;
+    private readonly Dictionary<string, bool> _inviteDecisions = new(StringComparer.Ordinal);
+    private readonly Queue<string> _inviteOrder = new();
     private string? _remoteParty;
     private string? _lastEndReason;
     private DialAttempt? _dial;
+    private CallAudio? _audio;
+    private int _toneHz;
     private Task _lastDial = Task.CompletedTask;
 
     /// <summary>発信 1 回ぶん。取り消しの頼みを、発信を進めている側へ伝える。</summary>
@@ -61,6 +76,78 @@ public sealed class Extension : IAsyncDisposable
         get { lock (_lock) { return _lastEndReason; } }
     }
 
+    /// <summary>
+    /// この内線が通話で送る識別トーンの高さ（Hz）。Tones.Table のどれか。次の通話から効く。
+    /// 相手の内線は、この高さの音が聞こえるかで、この内線の音が届いているかを確かめる。
+    /// </summary>
+    public int ToneHz
+    {
+        get { lock (_lock) { return _toneHz; } }
+        set
+        {
+            if (!Tones.IsValid(value))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value), value, "識別トーンに使える高さは " + string.Join("・", Tones.Table) + " Hz です。");
+            }
+            lock (_lock) { _toneHz = value; }
+        }
+    }
+
+    /// <summary>今の（または最後の）通話の音声の様子。まだ通話していなければ null。</summary>
+    public AudioStatus? Audio
+    {
+        get
+        {
+            CallAudio? audio;
+            lock (_lock) { audio = _audio; }
+            return audio?.Status;
+        }
+    }
+
+    /// <summary>
+    /// この高さの識別トーンが聞こえるまで待つ（hz が null なら、どのトーンも聞こえなくなるまで）。
+    /// 時間切れなら TimeoutException。
+    /// </summary>
+    public async Task<AudioStatus?> WaitForToneAsync(int? hz, TimeSpan timeout, CancellationToken cancel = default)
+    {
+        if (timeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
+        }
+        if (hz is { } wanted && !Tones.IsValid(wanted))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(hz), hz, "識別トーンに使える高さは " + string.Join("・", Tones.Table) + " Hz です。");
+        }
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var status = Audio;
+            if (status?.HeardToneHz == hz)
+            {
+                return status;
+            }
+            if (clock.Elapsed >= timeout)
+            {
+                var heard = status?.HeardToneHz is { } h ? $"{h} Hz" : "なし";
+                throw new TimeoutException(
+                    $"内線 {Number} で {timeout.TotalSeconds:0.#} 秒待っても、" +
+                    (hz is { } w ? $"{w} Hz のトーンが聞こえなかった" : "トーンが消えなかった") +
+                    $"（今聞こえているトーン: {heard}、受けた RTP: {status?.PacketsReceived ?? 0}、送った音: {status?.FramesSent ?? 0}）。");
+            }
+            await Task.Delay(20, cancel).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>相手の内線の識別トーンが聞こえるまで待つ（相手の音が届いていることの確認）。</summary>
+    public Task<AudioStatus?> WaitToHearAsync(Extension other, TimeSpan timeout, CancellationToken cancel = default)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return WaitForToneAsync(other.ToneHz, timeout, cancel);
+    }
+
     /// <summary>状態が変わるたびに呼ばれる（内線・前の状態・今の状態）。</summary>
     public event Action<Extension, ExtensionState, ExtensionState>? StateChanged;
 
@@ -88,10 +175,11 @@ public sealed class Extension : IAsyncDisposable
         return true;
     }
 
-    internal Extension(PhoneEngine engine, string number, int port)
+    internal Extension(PhoneEngine engine, string number, int port, int toneHz)
     {
         _engine = engine;
         Number = number;
+        _toneHz = toneHz;
 
         // 先にポートを取る（取れなければ、ここで例外になり、何も残らない）。
         var channel = new SIPUDPChannel(new IPEndPoint(engine.BindAddress, port));
@@ -103,7 +191,17 @@ public sealed class Extension : IAsyncDisposable
         _transport.SIPRequestInTraceEvent += (_, remote, req) => _engine.Trace(Number, false, remote.ToString(), req.ToString());
         _transport.SIPRequestOutTraceEvent += (_, remote, req) => _engine.Trace(Number, true, remote.ToString(), req.ToString());
         _transport.SIPResponseInTraceEvent += (_, remote, resp) => _engine.Trace(Number, false, remote.ToString(), resp.ToString());
-        _transport.SIPResponseOutTraceEvent += (_, remote, resp) => _engine.Trace(Number, true, remote.ToString(), resp.ToString());
+        _transport.SIPResponseOutTraceEvent += (_, remote, resp) =>
+        {
+            _engine.Trace(Number, true, remote.ToString(), resp.ToString());
+            if (resp.Header.CSeqMethod == SIPMethodsEnum.PRACK)
+            {
+                // PRACK に返事をした = 呼び出しの確認が済んだ。
+                TaskCompletionSource? done;
+                lock (_lock) { done = resp.Header.CallId == _currentCallId ? _prackDone : null; }
+                done?.TrySetResult();
+            }
+        };
         _transport.SIPTransportRequestReceived += RejectIfBusy;
 
         _ua = new SIPUserAgent(_transport, null);
@@ -200,7 +298,20 @@ public sealed class Extension : IAsyncDisposable
                 return false;
             }
 
-            var call = _ua.Call(attempt.Descriptor, CreateMediaSession());
+            if (_ua.IsCallActive)
+            {
+                // こちらは待ち受けから発信を始めたのに、SIPUserAgent には前の通話が残っている。片付けてから発信する。
+                _engine.Log(Number, "発信: SIPUserAgent に残っていた前の通話を片付けた");
+                try
+                {
+                    _ua.Hangup();
+                }
+                catch (Exception)
+                {
+                }
+            }
+            var audio = CreateAudio();
+            var call = _ua.Call(attempt.Descriptor, audio.Session);
 
             // 取り消しを頼まれたら、効くまで繰り返す。
             // SIPUserAgent.Cancel は、発信の準備が済む前に呼ぶと失敗する（例外を出す）ので、済むのを待って呼び直す。
@@ -234,10 +345,12 @@ public sealed class Extension : IAsyncDisposable
                 // 取り消したのと行き違いで相手が出た。通話は要らないので切る。
                 _engine.Log(Number, "発信: 取り消したあとで相手が出たので切る");
                 _ua.Hangup();
+                audio.Stop();
                 return false;
             }
             if (!ok)
             {
+                audio.Stop();
                 End(attempt, "発信がつながらなかった");
             }
             return ok;
@@ -277,6 +390,7 @@ public sealed class Extension : IAsyncDisposable
     {
         ThrowIfDisposed();
         SIPServerUserAgent? uas;
+        TaskCompletionSource? prackDone;
         lock (_lock)
         {
             uas = _pendingIncoming;
@@ -285,21 +399,31 @@ public sealed class Extension : IAsyncDisposable
                 throw new InvalidOperationException($"内線 {Number} に、出られる着信がありません（今は {_state}）。");
             }
             _pendingIncoming = null;
+            prackDone = _prackDone;
+        }
+
+        // 呼び出しの確認が済むのを待ってから出る（ふつうは一瞬。相手が確かめてこなければ、待つのをやめて出る）。
+        if (prackDone != null)
+        {
+            await Task.WhenAny(prackDone.Task, Task.Delay(PrackWaitMs)).ConfigureAwait(false);
         }
 
         bool ok;
+        var audio = CreateAudio();
         try
         {
-            ok = await _ua.Answer(uas, CreateMediaSession()).ConfigureAwait(false);
+            ok = await _ua.Answer(uas, audio.Session).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            audio.Stop();
             End($"着信に出られなかった（{ex.Message}）", ExtensionState.RingingIn);
             return;
         }
 
         if (!ok)
         {
+            audio.Stop();
             End("着信に出られなかった", ExtensionState.RingingIn);
         }
         else if (TryTransition(ExtensionState.InCall, ExtensionState.RingingIn))
@@ -310,6 +434,7 @@ public sealed class Extension : IAsyncDisposable
         {
             // 出るのと行き違いで終わっていた。
             _ua.Hangup();
+            audio.Stop();
         }
     }
 
@@ -410,20 +535,72 @@ public sealed class Extension : IAsyncDisposable
         ExtensionState state, TimeSpan timeout, CancellationToken cancel = default) =>
         WaitForStateAsync(s => s == state, timeout, cancel);
 
+    /// <summary>
+    /// 新しい INVITE を受けるか（true）、話し中で断るか（false）を、Call-ID ごとに 1 回だけ決める。
+    /// 同じ INVITE は、SIPUserAgent の知らせ（OnIncomingCall）と、トランスポートの知らせ（RejectIfBusy）の
+    /// 両方に届く。別々のときの状態で別々に決めると、断ったのに受けることがあるので、先に見たほうの決めたとおりにする。
+    /// </summary>
+    private bool DecideInvite(string callId)
+    {
+        lock (_lock)
+        {
+            if (_inviteDecisions.TryGetValue(callId, out var decided))
+            {
+                return decided;
+            }
+            var accept = _state == ExtensionState.Idle && Volatile.Read(ref _disposed) == 0;
+            RememberInvite(callId, accept);
+            return accept;
+        }
+    }
+
+    private void RememberInvite(string callId, bool accept)
+    {
+        lock (_lock)
+        {
+            if (!_inviteDecisions.ContainsKey(callId))
+            {
+                _inviteOrder.Enqueue(callId);
+                while (_inviteOrder.Count > MaxRememberedInvites)
+                {
+                    _inviteDecisions.Remove(_inviteOrder.Dequeue());
+                }
+            }
+            _inviteDecisions[callId] = accept;
+        }
+    }
+
     private void OnIncomingCall(SIPUserAgent ua, SIPRequest invite)
     {
         var from = invite.Header.From?.FromURI?.ToString() ?? "(不明)";
-        var callId = invite.Header.CallId;
+        var callId = invite.Header.CallId ?? "";
 
-        // 待ち受け中のときだけ受ける。2 本目の着信は RejectIfBusy が断る（ここでは何もしない）。
+        if (!DecideInvite(callId))
+        {
+            // 話し中。486 は RejectIfBusy が返す（ここでは何もしない）。
+            return;
+        }
+
+        // 受けると決めたあとで、自分で発信を始めていたら、断る。
+        // 相手が「呼び出しを確かめる（100rel）」と言っているか。
+        var reliable = invite.ToString().Contains("100rel", StringComparison.OrdinalIgnoreCase) && ua.PrackSupported;
+        bool idle;
         lock (_lock)
         {
-            if (_state != ExtensionState.Idle || Volatile.Read(ref _disposed) != 0)
+            idle = _state == ExtensionState.Idle;
+            if (idle)
             {
-                return;
+                _currentCallId = callId;
+                _prackDone = reliable
+                    ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                    : null;
             }
-            // RejectIfBusy が、この INVITE を別の通話と見なさないようにする。
-            _currentCallId = callId;
+        }
+        if (!idle)
+        {
+            RememberInvite(callId, false);
+            _ = SendBusyAsync(invite, from);
+            return;
         }
 
         SIPServerUserAgent uas;
@@ -470,34 +647,44 @@ public sealed class Extension : IAsyncDisposable
         {
             return Task.CompletedTask;
         }
+        if (DecideInvite(request.Header.CallId ?? ""))
+        {
+            return Task.CompletedTask;
+        }
+        return SendBusyAsync(request, request.Header.From?.FromURI?.ToString() ?? "(不明)");
+    }
 
+    private async Task SendBusyAsync(SIPRequest request, string from)
+    {
+        try
+        {
+            _engine.Log(Number, $"着信: {from}（話し中なので断った）");
+            var busy = SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.BusyHere, null);
+            await _transport.SendResponseAsync(busy).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _engine.Log(Number, $"着信: {from}（断る返事を送れなかった: {ex.Message}）");
+        }
+    }
+    /// <summary>
+    /// 通話 1 本ぶんの音声を作る。識別トーンを送り、受けた音を調べる。前の通話の音声は止める。
+    /// </summary>
+    private CallAudio CreateAudio()
+    {
+        int tone;
+        lock (_lock) { tone = _toneHz; }
+        var audio = new CallAudio(tone, _engine.NewRecordingPath(Number));
+
+        CallAudio? previous;
         lock (_lock)
         {
-            if (_state == ExtensionState.Idle || request.Header.CallId == _currentCallId)
-            {
-                return Task.CompletedTask;
-            }
+            previous = _audio;
+            _audio = audio;
         }
-
-        var from = request.Header.From?.FromURI?.ToString() ?? "(不明)";
-        _engine.Log(Number, $"着信: {from}（話し中なので断った）");
-        var busy = SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.BusyHere, null);
-        return _transport.SendResponseAsync(busy);
+        previous?.Stop();
+        return audio;
     }
-
-    /// <summary>
-    /// 通話 1 本ぶんの音声の出入り口を作る。今は無音を送るだけ（音声の確認は次の段で足す）。
-    /// </summary>
-    private static VoIPMediaSession CreateMediaSession()
-    {
-        var source = new AudioExtrasSource(
-            new AudioEncoder(),
-            new AudioSourceOptions { AudioSource = AudioSourcesEnum.Silence });
-        var session = new VoIPMediaSession(new MediaEndPoints { AudioSource = source });
-        session.AcceptRtpFromAny = true;
-        return session;
-    }
-
     /// <summary>
     /// 状態が from のどれかなら、待ち受けに戻してわけを記録する。戻したら true。
     /// </summary>
@@ -516,6 +703,9 @@ public sealed class Extension : IAsyncDisposable
         {
             return false;
         }
+        CallAudio? audio;
+        lock (_lock) { audio = _audio; }
+        audio?.Stop();
         _engine.Log(Number, reason);
         return true;
     }
@@ -583,6 +773,9 @@ public sealed class Extension : IAsyncDisposable
         {
             // 片付けの途中の失敗は無視する。
         }
+        CallAudio? last;
+        lock (_lock) { last = _audio; }
+        last?.Stop();
         _ua.Dispose();
         _transport.Shutdown();
         return ValueTask.CompletedTask;

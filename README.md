@@ -1,0 +1,77 @@
+# Kodama
+
+Windows で動く SIP のソフトフォン。2 つの使い方を兼ねる。
+
+- **AI 向け**: Asterisk などの PBX の動作確認を自動でするための土台。発信・応答・切断を API から行い、音声が届いたことまで確かめる。
+- **人間向け**: ふつうのビジネスフォンのように使う画面（これから作る）。
+
+## 今できること
+
+- 1 つのプロセスに内線（電話機）を何台も立てる。内線ごとに SIP のポート（UDP）を 1 つ持つ。
+- 内線同士を直接つないで、発信・応答・切断・取り消し・話し中の応答。
+- 音声の確認。内線ごとに違う高さの識別トーンを送り、受けた側でどのトーンかを当てる（誰の音が届いているかが分かる）。
+- 受けた RTP の統計（届いた数・抜け・順番の乱れ・ジッタ）と、受けた音の録音（WAV）。
+- 起きたことの記録と、SIP のやり取りの記録（失敗の原因を追うため）。
+
+## これから
+
+保留・転送・DTMF、AI から使う MCP サーバーと CLI、PBX への登録（REGISTER）、人間向けの画面。
+
+## 作り
+
+| 場所 | 中身 |
+| --- | --- |
+| `src/Kodama.Core` | 電話のエンジン（`PhoneEngine`・`Extension`）と音声の部品（`Audio/`） |
+| `tests/Kodama.Tests` | 自動テスト。ふつうの流れ・境界・ファズ |
+| `tools/check-pii.ps1` | 個人情報がコミット・プッシュに混ざらないかのチェック |
+
+SIP と RTP は [SIPSorcery](https://github.com/sipsorcery-org/sipsorcery) を使う。
+
+## 動かし方
+
+.NET 10 以降の SDK が要る。
+
+```
+dotnet test
+```
+
+Asterisk は要らない（内線同士を、この PC の中で直接つなぐ）。
+
+## 使い方の例
+
+```csharp
+await using var engine = new PhoneEngine();
+var a = engine.AddExtension("101");
+var b = engine.AddExtension("102");
+
+var dial = a.Dial("102");
+await b.WaitForStateAsync(ExtensionState.RingingIn, TimeSpan.FromSeconds(5));
+await b.AnswerAsync();
+await dial;                                               // 相手が出たら true
+
+await a.WaitToHearAsync(b, TimeSpan.FromSeconds(5));      // b の音が a に届いている
+await b.WaitToHearAsync(a, TimeSpan.FromSeconds(5));      // a の音が b に届いている
+Console.WriteLine(a.Audio);                               // 統計
+
+await a.HangupAsync();
+```
+
+## テストの考え方
+
+- **境界**: 端の値（長さ・ポート・番号の一回り）、順番の違う操作、同時の操作、片付けたあとの操作。
+- **ファズ**: でたらめな操作の列、でたらめな文字列、壊れた SIP と RTP のパケット。乱数の種は決めてあり、失敗は再現できる。
+  「落ちない・固まらない・そのあとも普通に通話できる」ことを確かめる。
+- 失敗したテストの出力には、起きたこと・SIP のやり取り・SIPSorcery のログが残る。
+
+## 個人情報のチェック
+
+コミットの前（pre-commit）とプッシュの前（pre-push）に `tools/check-pii.ps1` が動き、メールアドレス・
+ホームフォルダ・例示用でない IP アドレス・電話番号・秘密の値らしいものが見つかると止める。
+クローンしたら、フックを有効にする。
+
+```
+git config core.hooksPath tools/hooks
+```
+
+それ自体が個人情報になる語（名前・会社・ホスト名）は、リポジトリには置かず、手元の
+`.git/info/pii-words.txt` に 1 行に 1 つ書く。問題の無い行には `pii-ok` と書けば飛ばす。

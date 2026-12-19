@@ -65,7 +65,12 @@ function Test-Line([string]$where, [string]$line) {
         if (Test-PublicIp $m.Groups[1].Value) { $found.Add("$where  [ip address] $($m.Value)") }
     }
     foreach ($m in $rxPhone.Matches($line)) { $found.Add("$where  [phone number] $($m.Value)") }
-    foreach ($m in $rxSecret.Matches($line)) { $found.Add("$where  [secret?] $($m.Value)") }
+    foreach ($m in $rxSecret.Matches($line)) {
+        # In source code an assignment from another variable is not a secret: there, only a
+        # quoted literal counts. Anywhere else (config, notes) an unquoted value counts too.
+        $isCode = $where -match '\.(cs|csx|xaml)(:\d+)?$'
+        if (-not $isCode -or $m.Value -match '[:=]\s*["'']') { $found.Add("$where  [secret?] $($m.Value)") }
+    }
     foreach ($w in $words) {
         if ($line.IndexOf($w, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found.Add("$where  [personal word] $w") }
     }

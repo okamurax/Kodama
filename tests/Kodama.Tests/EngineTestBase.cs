@@ -14,6 +14,8 @@ public abstract class EngineTestBase : IAsyncLifetime
     protected ITestOutputHelper Output { get; }
     protected PhoneEngine Engine { get; } = new();
 
+    private readonly DateTime _started = DateTime.Now;
+
     protected EngineTestBase(ITestOutputHelper output) => Output = output;
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -32,6 +34,12 @@ public abstract class EngineTestBase : IAsyncLifetime
         foreach (var t in trace.Skip(Math.Max(0, trace.Count - Max)))
         {
             Output.WriteLine(t.ToString());
+        }
+        var log = SipSorceryLog.Since(_started);
+        Output.WriteLine($"== SIPSorcery のログ（{log.Count} 件。終わりの {Max} 件まで。同時に動いたほかのテストの分も混ざる）");
+        foreach (var l in log.Skip(Math.Max(0, log.Count - Max)))
+        {
+            Output.WriteLine(l);
         }
         await Engine.DisposeAsync();
     }

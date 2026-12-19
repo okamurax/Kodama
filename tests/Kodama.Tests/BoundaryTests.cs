@@ -316,6 +316,34 @@ public class BoundaryTests : EngineTestBase
         }
     }
 
+    [Fact]
+    public async Task 鳴った瞬間に出ても_必ずつながる()
+    {
+        // AI は、人と違って、鳴った瞬間に出る。呼び出し（180）の確認（PRACK）と行き違っても、つながること。
+        var a = Engine.AddExtension("101");
+        var b = Engine.AddExtension("102");
+        for (var i = 0; i < 150; i++)
+        {
+            var dial = a.Dial("102");
+            await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
+            await b.AnswerAsync();
+            Assert.True(await dial.WaitAsync(Wait), $"{i} 回目");
+            Assert.Equal(ExtensionState.InCall, a.State);
+            Assert.Equal(ExtensionState.InCall, b.State);
+
+            if (i % 2 == 0)
+            {
+                await a.HangupAsync();
+                await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+            }
+            else
+            {
+                await b.HangupAsync();
+                await a.WaitForStateAsync(ExtensionState.Idle, Wait);
+            }
+        }
+    }
+
     // ---- 順番の違う操作 ----
 
     [Fact]
@@ -395,7 +423,11 @@ public class BoundaryTests : EngineTestBase
 
         var ab = a.Dial("102");
         var ba = b.Dial("101");
-        // どちらも相手が発信中なので、話し中で断られる。
+        // ふつうは、どちらも相手が発信中なので話し中で断られる。
+        // ただし、片方が断られて待ち受けに戻ったところへ、もう片方の発信が届けば、そちらは鳴る（これも正しい）。
+        // どちらになっても、切れば両方の発信が終わり、待ち受けに戻る。
+        await Task.WhenAny(Task.WhenAll(ab, ba), Task.Delay(500));
+        await SettleAsync(a, b);
         Assert.False(await ab.WaitAsync(Wait));
         Assert.False(await ba.WaitAsync(Wait));
         await SettleAsync(a, b);
