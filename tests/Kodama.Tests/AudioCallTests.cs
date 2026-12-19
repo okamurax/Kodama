@@ -166,7 +166,7 @@ public class AudioCallTests : EngineTestBase
     [InlineData(499)]
     [InlineData(501)]
     [InlineData(600)]
-    [InlineData(3300)]
+    [InlineData(3500)]
     [InlineData(4000)]
     [InlineData(int.MaxValue)]
     [InlineData(int.MinValue)]
@@ -188,6 +188,14 @@ public class AudioCallTests : EngineTestBase
             a.ToneHz = hz;
             Assert.Equal(hz, a.ToneHz);
         }
+    }
+
+    [Fact]
+    public void 保留音の高さは_識別トーンにできない()
+    {
+        var a = Engine.AddExtension("101");
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.ToneHz = Tones.HoldHz);
+        Assert.Equal(Tones.Table[0], a.ToneHz);
     }
 
     [Fact]

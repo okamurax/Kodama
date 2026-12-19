@@ -37,7 +37,7 @@ public class FuzzTests : EngineTestBase
                 var op = rng.Next(100);
                 try
                 {
-                    if (op < 35)
+                    if (op < 30)
                     {
                         var dest = rng.Next(10) switch
                         {
@@ -49,15 +49,31 @@ public class FuzzTests : EngineTestBase
                         log.Add($"{step}: {ext.Number} Dial({Show(dest)})");
                         dials.Add(ext.Dial(dest));
                     }
-                    else if (op < 60)
+                    else if (op < 52)
                     {
                         log.Add($"{step}: {ext.Number} Answer");
                         await ext.AnswerAsync().WaitAsync(Wait);
                     }
-                    else if (op < 85)
+                    else if (op < 70)
                     {
                         log.Add($"{step}: {ext.Number} Hangup");
                         await ext.HangupAsync().WaitAsync(Wait);
+                    }
+                    else if (op < 78)
+                    {
+                        log.Add($"{step}: {ext.Number} Hold");
+                        await ext.HoldAsync().WaitAsync(Wait);
+                    }
+                    else if (op < 85)
+                    {
+                        log.Add($"{step}: {ext.Number} Resume");
+                        await ext.ResumeAsync().WaitAsync(Wait);
+                    }
+                    else if (op < 91)
+                    {
+                        var digits = rng.Next(4) == 0 ? RandomText(rng, rng.Next(0, 4)) : "0123456789*#ABCD"[rng.Next(16)].ToString();
+                        log.Add($"{step}: {ext.Number} SendDtmf({Show(digits)})");
+                        await ext.SendDtmfAsync(digits).WaitAsync(Wait);
                     }
                     else
                     {
@@ -108,10 +124,13 @@ public class FuzzTests : EngineTestBase
                 var ext = exts[rng.Next(exts.Length)];
                 try
                 {
-                    switch (rng.Next(3))
+                    switch (rng.Next(7))
                     {
-                        case 0: dials.Add(ext.Dial(exts[rng.Next(exts.Length)].Number)); break;
-                        case 1: await ext.AnswerAsync(); break;
+                        case 0: case 1: dials.Add(ext.Dial(exts[rng.Next(exts.Length)].Number)); break;
+                        case 2: case 3: await ext.AnswerAsync(); break;
+                        case 4: await ext.HoldAsync(); break;
+                        case 5: await ext.ResumeAsync(); break;
+                        case 6: await ext.SendDtmfAsync("5"); break;
                         default: await ext.HangupAsync(); break;
                     }
                 }

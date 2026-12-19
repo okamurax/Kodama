@@ -8,7 +8,7 @@ namespace Kodama.Tests;
 /// <summary>音声の部品（G.711・識別トーン・RTP の統計・WAV）の確認。境界とファズを含む。</summary>
 public class AudioPartsTests
 {
-    public static IEnumerable<object[]> TableTones() => Tones.Table.Select(hz => new object[] { hz });
+    public static IEnumerable<object[]> TableTones() => Tones.Detectable.Select(hz => new object[] { hz });
 
     private static short[] Sine(double hz, int count, double amplitude = Tones.Amplitude, double phase = 0) =>
         Enumerable.Range(0, count)
@@ -104,6 +104,17 @@ public class AudioPartsTests
         Assert.All(Tones.Table.Zip(Tones.Table.Skip(1)), p => Assert.Equal(200, p.Second - p.First));
         Assert.All(Tones.Table, hz => Assert.InRange(hz, 300, 3400));
         Assert.Equal(160, Tones.FrameSamples);
+    }
+
+    [Fact]
+    public void 保留音は_識別トーンの表の外で_ほかの高さから_200_Hz_離れ_当てられる()
+    {
+        Assert.DoesNotContain(Tones.HoldHz, Tones.Table);
+        Assert.False(Tones.IsValid(Tones.HoldHz));
+        Assert.True(Tones.IsDetectable(Tones.HoldHz));
+        Assert.Equal([.. Tones.Table, Tones.HoldHz], Tones.Detectable);
+        Assert.All(Tones.Table, hz => Assert.True(Math.Abs(hz - Tones.HoldHz) >= 200));
+        Assert.InRange(Tones.HoldHz, 300, 3400);
     }
 
     [Theory]
@@ -256,7 +267,7 @@ public class AudioPartsTests
             }
 
             var heard = Tones.Detect(samples, out var rms);
-            Assert.True(heard == null || Tones.IsValid(heard.Value));
+            Assert.True(heard == null || Tones.IsDetectable(heard.Value));
             Assert.InRange(rms, 0, 32768);
         }
     }
@@ -276,7 +287,7 @@ public class AudioPartsTests
             }
             // 表の高さから 12 Hz 以内なら、必ず当てる
             // （20 ミリ秒の音で見分けられる細かさは 50 Hz。25 Hz ずれると、もう当てない）。
-            var nearest = Tones.Table.MinBy(t => Math.Abs(t - hz));
+            var nearest = Tones.Detectable.MinBy(t => Math.Abs(t - hz));
             if (Math.Abs(nearest - hz) <= 12)
             {
                 Assert.Equal(nearest, heard);

@@ -27,6 +27,17 @@ public static class Tones
     public static bool IsValid(int hz) => Table.Contains(hz);
 
     /// <summary>
+    /// 保留音の高さ（Hz）。通話を保留にしている内線は、識別トーンの代わりにこれを送る。
+    /// 内線の識別トーンには使えない。
+    /// </summary>
+    public const int HoldHz = 3300;
+
+    /// <summary>当てられる高さ（識別トーンと保留音）。</summary>
+    public static IReadOnlyList<int> Detectable { get; } = [.. Table, HoldHz];
+
+    public static bool IsDetectable(int hz) => Detectable.Contains(hz);
+
+    /// <summary>
     /// これより小さい音（16 ビットの実効値）は、無音として扱う（およそ -50 dBFS）。
     /// </summary>
     public const double SilenceRms = 100;
@@ -63,7 +74,7 @@ public static class Tones
 
         int? best = null;
         double bestShare = 0;
-        foreach (var hz in Table)
+        foreach (var hz in Detectable)
         {
             // Goertzel: その高さの成分の強さ。純音なら share は 1 に近い。
             var coefficient = 2 * Math.Cos(2 * Math.PI * hz / SampleRate);

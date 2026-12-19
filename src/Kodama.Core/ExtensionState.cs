@@ -13,6 +13,10 @@ public enum ExtensionState
     RingingIn,
     /// <summary>通話中。</summary>
     InCall,
+    /// <summary>通話を保留にしている（自分が保留にした。相手も保留にしていることがある）。</summary>
+    Holding,
+    /// <summary>相手に保留にされている。</summary>
+    Held,
 }
 
 /// <summary>内線に起きたことの記録 1 件（AI と人間が、あとで流れを確かめるためのもの）。</summary>

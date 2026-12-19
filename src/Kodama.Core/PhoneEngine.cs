@@ -17,8 +17,9 @@ public sealed class PhoneEngine : IAsyncDisposable
     public int MaxLogEntries { get; }
 
     private readonly ConcurrentDictionary<string, Extension> _extensions = new(StringComparer.Ordinal);
-    private readonly ConcurrentQueue<ExtensionEvent> _events = new();
-    private readonly ConcurrentQueue<SipTraceEntry> _sipTrace = new();
+    // 足すのと古いものを捨てるのを、ひとまとめにする（読む側に、上限を越えた数が見えないように）。
+    private readonly Queue<ExtensionEvent> _events = new();
+    private readonly Queue<SipTraceEntry> _sipTrace = new();
     private int _disposed;
     private int _created;
     private int _recordingSerial;
@@ -76,10 +77,16 @@ public sealed class PhoneEngine : IAsyncDisposable
     public IReadOnlyCollection<Extension> Extensions => _extensions.Values.ToArray();
 
     /// <summary>どの内線のものも合わせた、起きたことの記録（古い順）。</summary>
-    public IReadOnlyList<ExtensionEvent> Events => _events.ToArray();
+    public IReadOnlyList<ExtensionEvent> Events
+    {
+        get { lock (_events) { return _events.ToArray(); } }
+    }
 
     /// <summary>どの内線のものも合わせた、SIP のやり取りの記録（古い順）。</summary>
-    public IReadOnlyList<SipTraceEntry> SipTrace => _sipTrace.ToArray();
+    public IReadOnlyList<SipTraceEntry> SipTrace
+    {
+        get { lock (_sipTrace) { return _sipTrace.ToArray(); } }
+    }
 
     /// <summary>記録が 1 件増えるたびに呼ばれる。</summary>
     public event Action<ExtensionEvent>? EventLogged;
@@ -258,10 +265,16 @@ public sealed class PhoneEngine : IAsyncDisposable
 
     internal void Log(string extension, string text)
     {
-        var ev = new ExtensionEvent(DateTimeOffset.Now, extension, text);
-        _events.Enqueue(ev);
-        while (_events.Count > MaxLogEntries && _events.TryDequeue(out _))
+        ExtensionEvent ev;
+        lock (_events)
         {
+            // 時刻も中で取る（同時に書かれても、並びが時刻の順になる）。
+            ev = new ExtensionEvent(DateTimeOffset.Now, extension, text);
+            _events.Enqueue(ev);
+            while (_events.Count > MaxLogEntries)
+            {
+                _events.Dequeue();
+            }
         }
         try
         {
@@ -277,9 +290,14 @@ public sealed class PhoneEngine : IAsyncDisposable
     {
         var end = message.IndexOfAny(['\r', '\n']);
         var summary = end < 0 ? message : message[..end];
-        _sipTrace.Enqueue(new SipTraceEntry(DateTimeOffset.Now, extension, sent, remote, summary, message));
-        while (_sipTrace.Count > MaxLogEntries && _sipTrace.TryDequeue(out _))
+        lock (_sipTrace)
         {
+            // 時刻も中で取る（同時に書かれても、並びが時刻の順になる）。
+            _sipTrace.Enqueue(new SipTraceEntry(DateTimeOffset.Now, extension, sent, remote, summary, message));
+            while (_sipTrace.Count > MaxLogEntries)
+            {
+                _sipTrace.Dequeue();
+            }
         }
     }
 

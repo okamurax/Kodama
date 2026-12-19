@@ -7,6 +7,7 @@ namespace Kodama.Core;
 
 /// <summary>
 /// 内線 1 台（電話機 1 台）。自分の SIP のポートを 1 つ持ち、発信・応答・切断ができる。
+/// 通話を保留にする・戻す、DTMF（プッシュ信号）を送る・受けることもできる。
 /// 今は回線 1 本（同時に 1 通話）。どのメソッドも、どのスレッドから呼んでもよい。
 /// </summary>
 public sealed class Extension : IAsyncDisposable
@@ -45,6 +46,27 @@ public sealed class Extension : IAsyncDisposable
     private int _toneHz;
     private Task _lastDial = Task.CompletedTask;
 
+    /// <summary>つながっている状態（通話中・保留にしている・保留にされている）。</summary>
+    private static readonly ExtensionState[] Connected =
+        [ExtensionState.InCall, ExtensionState.Holding, ExtensionState.Held];
+
+    /// <summary>1 回に送れる DTMF の数の上限。</summary>
+    public const int MaxDtmfLength = 64;
+
+    /// <summary>覚えておく、受けた DTMF の数の上限（越えたら古いものから捨てる）。</summary>
+    public const int MaxReceivedDtmf = 256;
+
+    private const string DtmfKeys = DtmfBuffer.Keys;
+
+    private readonly object _holdLock = new();
+    private readonly SemaphoreSlim _dtmfGate = new(1, 1);
+    private readonly DtmfBuffer _dtmfReceived = new(MaxReceivedDtmf);
+    private bool _localHold;
+    private bool _remoteHold;
+
+    /// <summary>保留にしている間に、相手から「保留でない」再 INVITE が来た。済んだら、保留を出し直す。</summary>
+    private bool _reassertHold;
+
     /// <summary>発信 1 回ぶん。取り消しの頼みを、発信を進めている側へ伝える。</summary>
     private sealed class DialAttempt(SIPCallDescriptor descriptor)
     {
@@ -54,6 +76,12 @@ public sealed class Extension : IAsyncDisposable
         public readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private int _disposed;
+
+    /// <summary>送った BYE の数（片付けるとき、切断が出ていくのを待つのに使う）。</summary>
+    private int _byesSent;
+
+    /// <summary>片付けるとき、切断（BYE）が出ていくのを待つ長さの上限（ミリ秒）。</summary>
+    private const int DisposeFlushMs = 1000;
 
     /// <summary>内線番号。</summary>
     public string Number { get; }
@@ -106,7 +134,8 @@ public sealed class Extension : IAsyncDisposable
     }
 
     /// <summary>
-    /// この高さの識別トーンが聞こえるまで待つ（hz が null なら、どのトーンも聞こえなくなるまで）。
+    /// この高さのトーン（識別トーンか、保留音 Tones.HoldHz）が聞こえるまで待つ
+    /// （hz が null なら、どのトーンも聞こえなくなるまで）。
     /// 時間切れなら TimeoutException。
     /// </summary>
     public async Task<AudioStatus?> WaitForToneAsync(int? hz, TimeSpan timeout, CancellationToken cancel = default)
@@ -115,10 +144,10 @@ public sealed class Extension : IAsyncDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
         }
-        if (hz is { } wanted && !Tones.IsValid(wanted))
+        if (hz is { } wanted && !Tones.IsDetectable(wanted))
         {
             throw new ArgumentOutOfRangeException(
-                nameof(hz), hz, "識別トーンに使える高さは " + string.Join("・", Tones.Table) + " Hz です。");
+                nameof(hz), hz, "当てられる高さは " + string.Join("・", Tones.Detectable) + " Hz です。");
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -188,9 +217,24 @@ public sealed class Extension : IAsyncDisposable
         Port = channel.Port;
         Uri = $"sip:{number}@{new IPEndPoint(engine.BindAddress, Port)}";
 
-        _transport.SIPRequestInTraceEvent += (_, remote, req) => _engine.Trace(Number, false, remote.ToString(), req.ToString());
-        _transport.SIPRequestOutTraceEvent += (_, remote, req) => _engine.Trace(Number, true, remote.ToString(), req.ToString());
-        _transport.SIPResponseInTraceEvent += (_, remote, resp) => _engine.Trace(Number, false, remote.ToString(), resp.ToString());
+        _transport.SIPRequestInTraceEvent += (_, remote, req) =>
+        {
+            _engine.Trace(Number, false, remote.ToString(), req.ToString());
+            OnDialogRequest(req);
+        };
+        _transport.SIPRequestOutTraceEvent += (_, remote, req) =>
+        {
+            _engine.Trace(Number, true, remote.ToString(), req.ToString());
+            if (req.Method == SIPMethodsEnum.BYE)
+            {
+                Interlocked.Increment(ref _byesSent);
+            }
+        };
+        _transport.SIPResponseInTraceEvent += (_, remote, resp) =>
+        {
+            _engine.Trace(Number, false, remote.ToString(), resp.ToString());
+            OnInviteAnswer(resp);
+        };
         _transport.SIPResponseOutTraceEvent += (_, remote, resp) =>
         {
             _engine.Trace(Number, true, remote.ToString(), resp.ToString());
@@ -235,7 +279,7 @@ public sealed class Extension : IAsyncDisposable
             lock (_lock) { _pendingIncoming = null; }
             End("着信: 相手が出る前に切った", ExtensionState.RingingIn);
         };
-        _ua.OnCallHungup += _ => End("相手が切った", ExtensionState.InCall);
+        _ua.OnCallHungup += _ => End("相手が切った", Connected);
     }
 
     /// <summary>
@@ -452,7 +496,7 @@ public sealed class Extension : IAsyncDisposable
     {
         // 先にわけを記録して状態を戻す（SIPSorcery は、自分で切ったときも OnCallHungup などを呼ぶ）。
         // 状態を変えられた呼び出しだけが SIP を送るので、同時に呼ばれても 1 回だけ切る。
-        if (End("自分で切った", ExtensionState.InCall))
+        if (End("自分で切った", Connected))
         {
             _ua.Hangup();
         }
@@ -490,6 +534,341 @@ public sealed class Extension : IAsyncDisposable
             attempt.Cancelled.TrySetResult();
         }
         return true;
+    }
+
+    /// <summary>
+    /// 通話を保留にする。相手には保留音（Tones.HoldHz）が聞こえ、相手の音は届かなくなる。
+    /// もう保留にしていれば何もしない。つながっていなければ例外を出す。
+    /// </summary>
+    public Task HoldAsync()
+    {
+        ThrowIfDisposed();
+        SetLocalHold(true);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 保留を解く。保留にしていなければ何もしない。つながっていなければ例外を出す。
+    /// </summary>
+    public Task ResumeAsync()
+    {
+        ThrowIfDisposed();
+        SetLocalHold(false);
+        return Task.CompletedTask;
+    }
+
+    private void SetLocalHold(bool hold)
+    {
+        lock (_holdLock)
+        {
+            lock (_lock)
+            {
+                if (Array.IndexOf(Connected, _state) < 0)
+                {
+                    throw new InvalidOperationException(
+                        $"内線 {Number} は通話中ではないので、" + (hold ? "保留にできません" : "保留を解けません") + $"（今は {_state}）。");
+                }
+                if (_localHold == hold)
+                {
+                    return;
+                }
+            }
+            try
+            {
+                if (hold)
+                {
+                    _ua.PutOnHold();
+                }
+                else
+                {
+                    _ua.TakeOffHold();
+                }
+            }
+            catch (Exception ex)
+            {
+                // 行き違いで通話が終わっていた、など。
+                _engine.Log(Number, (hold ? "保留にできなかった" : "保留を解けなかった") + $"（{ex.Message}）");
+                return;
+            }
+            ApplyHold(hold, null, hold ? "保留にした" : "保留を解いた");
+        }
+    }
+
+    /// <summary>
+    /// 通話の途中の要求を受けた。相手の保留は、通話の途中の INVITE（再 INVITE）の SDP の向きで知る。
+    /// SIPUserAgent の知らせ（RemotePutOnHold）は使わない（両方が保留にしたときの inactive を、保留と見ない）。
+    /// 返事そのものは SIPUserAgent が返す。
+    /// </summary>
+    private void OnDialogRequest(SIPRequest request)
+    {
+        var isInvite = request.Method == SIPMethodsEnum.INVITE;
+        if ((!isInvite && request.Method != SIPMethodsEnum.ACK) || string.IsNullOrEmpty(request.Header.To?.ToTag))
+        {
+            return;
+        }
+
+        bool wasHeld;
+        bool reassert;
+        var remoteHold = false;
+        lock (_lock)
+        {
+            if (Array.IndexOf(Connected, _state) < 0 || _ua.Dialogue?.CallId != request.Header.CallId)
+            {
+                return;
+            }
+            wasHeld = _remoteHold;
+            if (isInvite)
+            {
+                remoteHold = SdpHold.IsHolding(SdpHold.DirectionOf(request.Body));
+                // こちらが保留にしている間に、相手が保留でない向きを出してきた。SIPUserAgent は、こちらの保留を
+                // 忘れた向きで返事をするので、やり取りが済んだら（ACK が来たら）保留を出し直す。
+                // 相手も保留の向きのときは出し直さない（互いに出し直し続けないように）。
+                _reassertHold = _localHold && !remoteHold;
+                reassert = false;
+            }
+            else
+            {
+                reassert = _reassertHold && _localHold;
+                _reassertHold = false;
+            }
+        }
+
+        // 受け取りのスレッドを止めない。
+        if (isInvite && remoteHold != wasHeld)
+        {
+            _ = Task.Run(() => ApplyHold(null, remoteHold, remoteHold ? "相手が保留にした" : "相手が保留を解いた"));
+        }
+        else if (reassert)
+        {
+            _ = Task.Run(ReassertHold);
+        }
+    }
+
+    private void ReassertHold()
+    {
+        lock (_holdLock)
+        {
+            lock (_lock)
+            {
+                if (!_localHold || Array.IndexOf(Connected, _state) < 0)
+                {
+                    return;
+                }
+            }
+            try
+            {
+                _ua.PutOnHold();
+                _engine.Log(Number, "保留を出し直した（相手が向きを変えたので）");
+            }
+            catch (Exception ex)
+            {
+                _engine.Log(Number, $"保留を出し直せなかった（{ex.Message}）");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 自分が出した再 INVITE（保留・解除）への返事を受けた。返事の向きが保留なら、相手が保留にしていると知る
+    /// （こちらが保留を解いたとき、相手がまだ保留にしていれば、返事は「送るだけ」になる）。
+    /// 相手が保留を解いたことは、返事からは決めない（相手の再 INVITE で知る）。
+    /// </summary>
+    private void OnInviteAnswer(SIPResponse response)
+    {
+        if (response.Header.CSeqMethod != SIPMethodsEnum.INVITE
+            || response.Status != SIPResponseStatusCodesEnum.Ok
+            || string.IsNullOrEmpty(response.Body))
+        {
+            return;
+        }
+        bool connected;
+        bool wasHeld;
+        lock (_lock)
+        {
+            connected = Array.IndexOf(Connected, _state) >= 0;
+            wasHeld = _remoteHold;
+        }
+        // 発信の最初の返事（まだつながる前に届く）は、ここでは見ない。
+        if (!connected || _ua.Dialogue?.CallId != response.Header.CallId)
+        {
+            return;
+        }
+        if (!wasHeld && SdpHold.IsHolding(SdpHold.DirectionOf(response.Body)))
+        {
+            // 受け取りのスレッドを止めない。
+            _ = Task.Run(() => ApplyHold(null, true, "相手が保留にしている"));
+        }
+    }
+
+    /// <summary>
+    /// 保留の様子（自分が保留にしたか・相手に保留にされたか）を覚え、状態と送る音を合わせる。
+    /// つながっていなければ何もしない。
+    /// </summary>
+    private void ApplyHold(bool? local, bool? remote, string text)
+    {
+        lock (_holdLock)
+        {
+            ExtensionState target;
+            CallAudio? audio;
+            lock (_lock)
+            {
+                if (Array.IndexOf(Connected, _state) < 0)
+                {
+                    return;
+                }
+                if (local is { } l) { _localHold = l; }
+                if (remote is { } r) { _remoteHold = r; }
+                target = _localHold ? ExtensionState.Holding
+                    : _remoteHold ? ExtensionState.Held
+                    : ExtensionState.InCall;
+                audio = _audio;
+                if (audio != null)
+                {
+                    audio.Mode = _localHold ? SendMode.HoldTone : _remoteHold ? SendMode.Silent : SendMode.Tone;
+                }
+            }
+            _engine.Log(Number, text);
+            TryTransition(target, Connected);
+        }
+    }
+
+    /// <summary>今の（または最後の）通話で受けた DTMF（古い順。「123#」など）。</summary>
+    public string ReceivedDtmf
+    {
+        get { lock (_lock) { return _dtmfReceived.ToString(); } }
+    }
+
+    /// <summary>DTMF に使える字か（0〜9・*・#・A〜D。小文字の a〜d も）。</summary>
+    public static bool IsValidDtmf(string? digits)
+    {
+        if (string.IsNullOrEmpty(digits) || digits.Length > MaxDtmfLength)
+        {
+            return false;
+        }
+        foreach (var c in digits)
+        {
+            if (DtmfKeyOf(c) < 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int DtmfKeyOf(char c) =>
+        DtmfKeys.IndexOf(c is >= 'a' and <= 'd' ? (char)(c - 'a' + 'A') : c);
+
+    /// <summary>
+    /// DTMF（プッシュ信号）を送る。0〜9・*・#・A〜D を 1〜64 字。送り終えたら戻る。
+    /// 字がおかしければ ArgumentException、つながっていない・途中で通話が終わったら InvalidOperationException。
+    /// </summary>
+    public async Task SendDtmfAsync(string digits, CancellationToken cancel = default)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(digits);
+        if (!IsValidDtmf(digits))
+        {
+            throw new ArgumentException(
+                $"DTMF に使えるのは 0〜9・*・#・A〜D を 1〜{MaxDtmfLength} 字です。", nameof(digits));
+        }
+
+        CallAudio? audio;
+        lock (_lock)
+        {
+            if (Array.IndexOf(Connected, _state) < 0)
+            {
+                throw new InvalidOperationException($"内線 {Number} は通話中ではないので、DTMF を送れません（今は {_state}）。");
+            }
+            audio = _audio;
+        }
+        if (audio == null)
+        {
+            throw new InvalidOperationException($"内線 {Number} は通話中ではないので、DTMF を送れません。");
+        }
+
+        // 同時に頼まれても、順に送る（混ざらない）。
+        await _dtmfGate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            var upper = digits.ToUpperInvariant();
+            _engine.Log(Number, $"DTMF を送る: {upper}");
+            foreach (var c in digits)
+            {
+                try
+                {
+                    if (!audio.IsStopped)
+                    {
+                        // 1 字は最後まで送る（途中でやめると、相手に終わりが伝わらない）。やめるのは、字と字の間で。
+                        cancel.ThrowIfCancellationRequested();
+                        await audio.SendDtmfAsync((byte)DtmfKeyOf(c), CancellationToken.None).ConfigureAwait(false);
+                        // 次の字との間を空ける（続けて同じ字を送っても、別の字として届く）。
+                        await Task.Delay(60, cancel).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+                {
+                }
+                if (audio.IsStopped)
+                {
+                    throw new InvalidOperationException($"内線 {Number} の通話が終わったので、DTMF を最後まで送れませんでした。");
+                }
+            }
+        }
+        finally
+        {
+            _dtmfGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 今の通話で受けた DTMF に、この並びが出てくるまで待つ。時間切れなら TimeoutException。
+    /// </summary>
+    public async Task<string> WaitForDtmfAsync(string digits, TimeSpan timeout, CancellationToken cancel = default)
+    {
+        ArgumentNullException.ThrowIfNull(digits);
+        if (timeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
+        }
+        if (!IsValidDtmf(digits))
+        {
+            throw new ArgumentException(
+                $"DTMF に使えるのは 0〜9・*・#・A〜D を 1〜{MaxDtmfLength} 字です。", nameof(digits));
+        }
+
+        var wanted = digits.ToUpperInvariant();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var got = ReceivedDtmf;
+            if (got.Contains(wanted, StringComparison.Ordinal))
+            {
+                return got;
+            }
+            if (clock.Elapsed >= timeout)
+            {
+                throw new TimeoutException(
+                    $"内線 {Number} で {timeout.TotalSeconds:0.#} 秒待っても、DTMF「{wanted}」が届かなかった（届いたもの: 「{got}」）。");
+            }
+            await Task.Delay(20, cancel).ConfigureAwait(false);
+        }
+    }
+
+    private void OnDtmf(CallAudio from, byte key)
+    {
+        lock (_lock)
+        {
+            if (!ReferenceEquals(from, _audio) || Array.IndexOf(Connected, _state) < 0)
+            {
+                // 前の通話のもの・つながっていないときのもの。
+                return;
+            }
+            if (!_dtmfReceived.Append(key))
+            {
+                // フックフラッシュなど、字でないもの。
+                return;
+            }
+        }
+        _engine.Log(Number, $"DTMF を受けた: {DtmfKeys[key]}");
     }
 
     /// <summary>
@@ -675,12 +1054,14 @@ public sealed class Extension : IAsyncDisposable
         int tone;
         lock (_lock) { tone = _toneHz; }
         var audio = new CallAudio(tone, _engine.NewRecordingPath(Number));
+        audio.DtmfReceived += key => OnDtmf(audio, key);
 
         CallAudio? previous;
         lock (_lock)
         {
             previous = _audio;
             _audio = audio;
+            _dtmfReceived.Clear();
         }
         previous?.Stop();
         return audio;
@@ -698,6 +1079,9 @@ public sealed class Extension : IAsyncDisposable
             }
             _lastEndReason = reason;
             _currentCallId = null;
+            _localHold = false;
+            _remoteHold = false;
+            _reassertHold = false;
         }
         if (!TryTransition(ExtensionState.Idle, from))
         {
@@ -759,15 +1143,27 @@ public sealed class Extension : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
-            return ValueTask.CompletedTask;
+            return;
         }
         try
         {
+            bool connected;
+            lock (_lock) { connected = Array.IndexOf(Connected, _state) >= 0; }
+            var byes = Volatile.Read(ref _byesSent);
             HangupCore();
+            if (connected)
+            {
+                // 切断（BYE）は、頼んでから少し遅れて出ていく。出る前に通信を閉じると、相手は通話中のまま残る。
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (Volatile.Read(ref _byesSent) == byes && clock.ElapsedMilliseconds < DisposeFlushMs)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+            }
         }
         catch
         {
@@ -778,6 +1174,5 @@ public sealed class Extension : IAsyncDisposable
         last?.Stop();
         _ua.Dispose();
         _transport.Shutdown();
-        return ValueTask.CompletedTask;
     }
 }

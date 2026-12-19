@@ -11,11 +11,14 @@ Windows で動く SIP のソフトフォン。2 つの使い方を兼ねる。
 - 内線同士を直接つないで、発信・応答・切断・取り消し・話し中の応答。
 - 音声の確認。内線ごとに違う高さの識別トーンを送り、受けた側でどのトーンかを当てる（誰の音が届いているかが分かる）。
 - 受けた RTP の統計（届いた数・抜け・順番の乱れ・ジッタ）と、受けた音の録音（WAV）。
+- 保留と解除。保留にした側は保留音（識別トーンとは別の高さ）を送り、保留にされた側は音を止める。
+  相手が保留にしたかは、届いた SDP の向きで判断する（両方が保留にしたときも分かる）。
+- DTMF（プッシュ信号）の送り受け（RFC 4733 の RTP イベント）。受けた字を順に覚える。
 - 起きたことの記録と、SIP のやり取りの記録（失敗の原因を追うため）。
 
 ## これから
 
-保留・転送・DTMF、AI から使う MCP サーバーと CLI、PBX への登録（REGISTER）、人間向けの画面。
+転送（ブラインド・取次ぎ）、AI から使う MCP サーバーと CLI、PBX への登録（REGISTER）、人間向けの画面。
 
 ## 作り
 
@@ -52,6 +55,14 @@ await dial;                                               // 相手が出たら 
 await a.WaitToHearAsync(b, TimeSpan.FromSeconds(5));      // b の音が a に届いている
 await b.WaitToHearAsync(a, TimeSpan.FromSeconds(5));      // a の音が b に届いている
 Console.WriteLine(a.Audio);                               // 統計
+
+await a.HoldAsync();                                      // 保留
+await b.WaitForStateAsync(ExtensionState.Held, TimeSpan.FromSeconds(5));
+await b.WaitForToneAsync(Tones.HoldHz, TimeSpan.FromSeconds(5));   // b に保留音が聞こえる
+await a.ResumeAsync();                                    // 解除
+
+await a.SendDtmfAsync("123#");                            // DTMF
+await b.WaitForDtmfAsync("123#", TimeSpan.FromSeconds(5));
 
 await a.HangupAsync();
 ```
