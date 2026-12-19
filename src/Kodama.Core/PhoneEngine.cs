@@ -95,7 +95,7 @@ public sealed class PhoneEngine : IAsyncDisposable
     /// 内線を 1 台足す。port が 0 なら、空いているポートを OS が選ぶ。
     /// 番号が使えない字・同じ番号がもうある・ポートが取れないときは、足さずに例外を出す。
     /// </summary>
-    public Extension AddExtension(string number, int port = 0)
+    public Extension AddExtension(string number, int port = 0, int lines = 1)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!Extension.IsValidNumber(number))
@@ -114,7 +114,11 @@ public sealed class PhoneEngine : IAsyncDisposable
 
         // 識別トーンは、足した順に表から割り当てる（表を使い切ったら、初めに戻る）。
         var tone = Tones.Table[(Interlocked.Increment(ref _created) - 1) % Tones.Table.Count];
-        var ext = new Extension(this, number, port, tone);
+        if (lines < 1 || lines > Extension.MaxLines)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lines), lines, $"回線の数は 1〜{Extension.MaxLines} です。");
+        }
+        var ext = new Extension(this, number, port, tone, lines);
         if (!_extensions.TryAdd(number, ext))
         {
             ext.DisposeAsync().AsTask().GetAwaiter().GetResult();
