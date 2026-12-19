@@ -68,6 +68,9 @@ public sealed class Line
     /// <summary>転送を頼んで、相手が通話を引き取るのを待っている（転送を頼んだ側）。</summary>
     private bool _transferPending;
 
+    /// <summary>取次ぎ転送で、いっしょに渡すもう一方の回線（転送を頼んだ側）。無ければ null。</summary>
+    private Line? _transferPartner;
+
     /// <summary>転送を頼まれて、転送先へかけている（転送を頼まれた側）。元の通話の Call-ID。無ければ null。</summary>
     private string? _transferFromCallId;
 
@@ -253,6 +256,9 @@ public sealed class Line
         _ua.OnTransferToTargetSuccessful += OnTransferSucceeded;
         _ua.OnTransferToTargetFailed += OnTransferFailed;
         _ua.OnTransferNotify += OnTransferNotify;
+        SIPRequest? replacing = null;
+        _ua.OnAttendedTransferRequested += invite => replacing = invite;
+        _ua.OnAttendedTransferAccepted += _ => OnCallReplaced(replacing);
         _ua.ServerCallCancelled += (_, _) =>
         {
             lock (_lock) { _pendingIncoming = null; }
@@ -657,6 +663,7 @@ public sealed class Line
         bool reassert;
         var remoteHold = false;
         var transferFailed = false;
+        Line? failedPartner = null;
         lock (_lock)
         {
             if (Array.IndexOf(Connected, _state) < 0 || _ua.Dialogue?.CallId != request.Header.CallId)
@@ -678,6 +685,8 @@ public sealed class Line
                     // 転送先につながらず、こちらとの通話に戻ってきた。
                     _transferPending = false;
                     transferFailed = true;
+                    failedPartner = _transferPartner;
+                    _transferPartner = null;
                 }
             }
             else
@@ -690,6 +699,7 @@ public sealed class Line
         if (transferFailed)
         {
             Log("転送先につながらなかった（相手が通話に戻ってきた）");
+            failedPartner?.ClearTransferPending(this);
         }
         // 受け取りのスレッドを止めない。
         if (isInvite && remoteHold != wasHeld)
@@ -838,6 +848,130 @@ public sealed class Line
         }
         Log(ok ? "転送を相手が受け付けた" : "転送を相手が受け付けなかった");
         return ok;
+    }
+
+    /// <summary>
+    /// 取次ぎ転送。この回線の相手を、同じ内線のもう一方の回線（other）の相手とつなぐ
+    /// （ふつうは、この回線を保留にして、other で転送先と話してから呼ぶ）。
+    /// この回線の相手が転送を受け付けたら true、受け付けなければ false（どちらも、この時点では両方の通話は続いている）。
+    /// 受け付けたあと、相手同士がつながると、両方の回線が待ち受けに戻る（LastEndReason は「転送が済んだ…」）。
+    /// つながらなければ、どちらの通話も続く。
+    /// </summary>
+    public async Task<bool> AttendedTransferAsync(Line other, TimeSpan? timeout = null, CancellationToken cancel = default)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(other);
+        if (ReferenceEquals(other, this) || !ReferenceEquals(other.Owner, Owner))
+        {
+            throw new ArgumentException("取次ぎ転送の相手は、同じ内線のほかの回線です。", nameof(other));
+        }
+        var wait = timeout ?? TimeSpan.FromSeconds(10);
+        if (wait < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
+        }
+        var target = other._ua.Dialogue;
+        if (Array.IndexOf(Connected, other.State) < 0 || target == null)
+        {
+            throw new InvalidOperationException(
+                $"内線 {Number} の回線 {other.Index + 1} は通話中ではないので、取次ぎ転送できません（今は {other.State}）。");
+        }
+        lock (_lock)
+        {
+            if (Array.IndexOf(Connected, _state) < 0)
+            {
+                throw new InvalidOperationException(
+                    $"内線 {Number} の回線 {Index + 1} は通話中ではないので、取次ぎ転送できません（今は {_state}）。");
+            }
+            _transferPending = true;
+            _transferPartner = other;
+        }
+        other.SetTransferPending(this);
+
+        Log($"取次ぎ転送を頼む: 回線 {other.Index + 1} の相手（{other.RemoteParty}）へ");
+        var ok = false;
+        try
+        {
+            ok = await _ua.AttendedTransfer(target, wait, cancel).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log($"取次ぎ転送で失敗した（{ex.Message}）");
+        }
+        finally
+        {
+            if (!ok)
+            {
+                lock (_lock)
+                {
+                    _transferPending = false;
+                    _transferPartner = null;
+                }
+                other.ClearTransferPending(this);
+            }
+        }
+        Log(ok ? "取次ぎ転送を相手が受け付けた" : "取次ぎ転送を相手が受け付けなかった");
+        return ok;
+    }
+
+    /// <summary>取次ぎ転送のもう一方の回線として、相手が切ってくるのを待つ。</summary>
+    private void SetTransferPending(Line partner)
+    {
+        lock (_lock)
+        {
+            if (Array.IndexOf(Connected, _state) >= 0)
+            {
+                _transferPending = true;
+                _transferPartner = partner;
+            }
+        }
+    }
+
+    /// <summary>取次ぎ転送が成り立たなかった。ふつうの通話に戻す。</summary>
+    private void ClearTransferPending(Line partner)
+    {
+        lock (_lock)
+        {
+            if (ReferenceEquals(_transferPartner, partner))
+            {
+                _transferPending = false;
+                _transferPartner = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 通話の相手が、ほかの相手に替わった（取次ぎ転送の転送先の側。相手が、通話を引き継ぐ INVITE を送ってきた）。
+    /// SIPUserAgent が、同じ音声のまま新しい通話に出て、前の通話を切る。
+    /// </summary>
+    private void OnCallReplaced(SIPRequest? invite)
+    {
+        lock (_holdLock)
+        {
+            lock (_lock)
+            {
+                if (Array.IndexOf(Connected, _state) < 0)
+                {
+                    return;
+                }
+                _remoteParty = invite?.Header.From?.FromURI?.ToString() ?? _remoteParty;
+                _localHold = false;
+                _remoteHold = false;
+                _reassertHold = false;
+                _transferPending = false;
+                _dtmfReceived.Clear();
+                if (_audio != null)
+                {
+                    _audio.Mode = SendMode.Tone;
+                }
+            }
+            Log($"相手が替わった（取次ぎ転送）: {invite?.Header.From?.FromURI}");
+            TryTransition(ExtensionState.InCall, Connected);
+        }
     }
 
     /// <summary>転送を頼まれた（相手から REFER が来た）。通話中なら受ける。</summary>
@@ -1248,6 +1382,7 @@ public sealed class Line
     /// </summary>
     private bool End(string reason, params ExtensionState[] from)
     {
+        Line? partner;
         lock (_lock)
         {
             if (Array.IndexOf(from, _state) < 0)
@@ -1262,6 +1397,13 @@ public sealed class Line
             _transferPending = false;
             _transferFromCallId = null;
             _transferOriginGone = false;
+            partner = _transferPartner;
+            _transferPartner = null;
+        }
+        if (partner != null && reason != TransferDone)
+        {
+            // 取次ぎ転送が成り立つ前に、この回線の通話が終わった。もう一方の回線は、ふつうの通話に戻す。
+            partner.ClearTransferPending(this);
         }
         if (!TryTransition(ExtensionState.Idle, from))
         {

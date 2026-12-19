@@ -16,17 +16,20 @@ Windows で動く SIP のソフトフォン。2 つの使い方を兼ねる。
 - DTMF（プッシュ信号）の送り受け（RFC 4733 の RTP イベント）。受けた字を順に覚える。
 - ブラインド転送（REFER）。頼んだ側は、相手が転送先とつながって通話を引き取ると待ち受けに戻る。
   転送先が出ない・断るときは、元の相手との通話に戻る。
+- 回線を 2 本以上持つ内線（`AddExtension("101", lines: 2)`）。通話中の着信は空いている回線で鳴り、
+  回線ごとに発信・保留・DTMF ができる。`Extension` の同じ名前のメソッドは、回線 1 への近道。
+- 取次ぎ転送（REFER と Replaces）。回線 1 の相手を保留にし、回線 2 で転送先と話してから、相手同士をつなぐ。
 - 起きたことの記録と、SIP のやり取りの記録（失敗の原因を追うため）。
 
 ## これから
 
-取次ぎ転送、AI から使う MCP サーバーと CLI、PBX への登録（REGISTER）、人間向けの画面。
+AI から使う MCP サーバーと CLI、PBX への登録（REGISTER）、人間向けの画面。
 
 ## 作り
 
 | 場所 | 中身 |
 | --- | --- |
-| `src/Kodama.Core` | 電話のエンジン（`PhoneEngine`・`Extension`）と音声の部品（`Audio/`） |
+| `src/Kodama.Core` | 電話のエンジン（`PhoneEngine`・内線 `Extension`・回線 `Line`）と音声の部品（`Audio/`） |
 | `tests/Kodama.Tests` | 自動テスト。ふつうの流れ・境界・ファズ |
 | `tools/check-pii.ps1` | 個人情報がコミット・プッシュに混ざらないかのチェック |
 
@@ -67,6 +70,17 @@ await a.SendDtmfAsync("123#");                            // DTMF
 await b.WaitForDtmfAsync("123#", TimeSpan.FromSeconds(5));
 
 await a.HangupAsync();
+```
+
+取次ぎ転送（回線が 2 本の内線で）:
+
+```csharp
+var a = engine.AddExtension("101", lines: 2);
+// 回線 1 で 102 と通話中 → 保留にして、回線 2 で 103 にかける
+await a.Lines[0].HoldAsync();
+var consult = a.Lines[1].Dial("103");
+// 103 が出て話したら、102 と 103 をつなぐ（a の回線は両方空く）
+await a.Lines[0].AttendedTransferAsync(a.Lines[1]);
 ```
 
 ## テストの考え方
