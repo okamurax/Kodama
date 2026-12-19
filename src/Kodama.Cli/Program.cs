@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using Kodama.Cli;
 
 // kodama コマンド。使い方は kodama --help。
@@ -8,6 +8,10 @@ if (Console.IsInputRedirected)
 {
     Console.InputEncoding = utf8;
 }
+
+// SIPSorcery は、答えを待つ間スレッドを止める所がある（登録など）。内線が多くても詰まらないよう、スレッドの下限を上げておく。
+ThreadPool.GetMinThreads(out var minWorker, out var minIo);
+ThreadPool.SetMinThreads(Math.Max(minWorker, 64), Math.Max(minIo, 64));
 
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>

@@ -21,11 +21,13 @@ Windows で動く SIP のソフトフォン。2 つの使い方を兼ねる。
 - 取次ぎ転送（REFER と Replaces）。回線 1 の相手を保留にし、回線 2 で転送先と話してから、相手同士をつなぐ。
 - AI から使う MCP サーバー（`src/Kodama.Mcp`。標準入出力）。上のことを、道具として呼べる。
 - コマンドで使う `kodama`（`src/Kodama.Cli`）。同じ道具を、1 行のコマンドで呼ぶ（対話・台本・標準入力）。
+- PBX（Asterisk など）への登録（REGISTER、ダイジェスト認証）。登録した内線は、番号への発信を PBX に通す。
+  テストは、テスト用の小さな PBX（`tests/Kodama.Tests/FakePbx.cs`）を相手にしている。**本物の PBX では、まだ確かめていない。**
 - 起きたことの記録と、SIP のやり取りの記録（失敗の原因を追うため）。
 
 ## これから
 
-CLI、PBX への登録（REGISTER）、人間向けの画面。
+本物の PBX（Asterisk）での確かめ、人間向けの画面。
 
 ## 作り
 
@@ -98,6 +100,21 @@ claude mcp add kodama -- dotnet <このフォルダ>/src/Kodama.Mcp/bin/Release/
 | `get_events`・`get_sip_trace` | 起きたことの記録・SIP のメッセージの記録 |
 
 結果は JSON。待つ道具は、時間切れをエラーにせず `reached: false` で返す。できない頼みは、わけを書いたエラーになる。
+
+### PBX に登録する
+
+```
+kodama --bind <この PC の、PBX から見えるアドレス>
+kodama> add_extension 6001 server=<PBX のアドレス> password=<パスワード>
+kodama> wait_for_registration 6001
+kodama> dial 6001 6002
+```
+
+- `add_extension` に `server` を付けると、その PBX に登録する。`user` を省けば、内線番号がユーザー名になる。
+- パスワードを会話や台本に書きたくなければ、環境変数に入れて `passwordEnv=変数の名前` で渡す。
+  パスワードは、道具の答え・記録・SIP の記録のどれにも出ない（SIP には、ダイジェストの計算結果だけが流れる）。
+- 登録した内線の「番号への発信」は、このサーバーの内線の番号でも PBX を通る。直接かけるなら `sip:番号@アドレス:ポート`。
+- 127.0.0.1 で待ち受けていると、ほかの機械の PBX からは届かない。`--bind` で、PBX から見えるアドレスにする。
 
 ## コマンドで使う（kodama）
 

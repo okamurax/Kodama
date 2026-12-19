@@ -150,7 +150,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         {
             Assert.Contains(lines, l => l.TrimStart().StartsWith(name));
         }
-        Assert.Equal(19, CommandRunner.Commands.Count);
+        Assert.Equal(20, CommandRunner.Commands.Count);
 
         foreach (var name in CommandRunner.Commands.Where(c => c is not ("help" or "sleep")))
         {

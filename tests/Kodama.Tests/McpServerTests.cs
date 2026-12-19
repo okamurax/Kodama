@@ -19,7 +19,7 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
     [
         "add_extension", "answer", "attended_transfer", "dial", "get_events", "get_sip_trace", "get_status",
         "hangup", "hold", "list_extensions", "remove_extension", "resume", "send_dtmf", "transfer",
-        "wait_for_dtmf", "wait_for_state", "wait_for_tone",
+        "wait_for_dtmf", "wait_for_registration", "wait_for_state", "wait_for_tone",
     ];
 
     private McpClient _client = null!;
@@ -71,9 +71,10 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
-    private async Task TalkAsync(string from, string to, int fromLine = 1)
+    private async Task TalkAsync(string from, string destination, int fromLine = 1, string? to = null)
     {
-        var dial = await CallAsync("dial", ("extension", from), ("destination", to), ("line", fromLine));
+        to ??= destination;
+        var dial = await CallAsync("dial", ("extension", from), ("destination", destination), ("line", fromLine));
         Assert.Equal("in_progress", dial.GetProperty("result").GetString());
         Assert.True((await CallAsync("wait_for_state", ("extension", to), ("states", "RingingIn"))).GetProperty("reached").GetBoolean());
         await CallAsync("answer", ("extension", to));
@@ -165,6 +166,44 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.True((await CallAsync("wait_for_state", ("extension", "201"), ("states", "Idle"), ("line", 2))).GetProperty("reached").GetBoolean());
         Assert.True((await CallAsync("wait_for_tone", ("extension", "202"), ("fromExtension", "203"))).GetProperty("reached").GetBoolean());
         Assert.True((await CallAsync("wait_for_tone", ("extension", "203"), ("fromExtension", "202"))).GetProperty("reached").GetBoolean());
+    }
+
+    [Fact]
+    public async Task MCP_で_PBX_に登録して_PBX_を通して通話する()
+    {
+        const string secret = "pw-Mcp-Test-4567"; // pii-ok: テスト用の作り物（偽の PBX にだけ通じる）
+        await using var pbx = new FakePbx();
+        pbx.Users["301"] = secret;
+        pbx.Users["302"] = secret;
+
+        var a = await CallAsync("add_extension", ("number", "301"), ("server", pbx.Server), ("password", secret));
+        Assert.Equal($"301@{pbx.Server}", a.GetProperty("account").GetString());
+        // パスワードは、どの答えにも出ない。
+        Assert.DoesNotContain(secret, a.GetRawText());
+        await CallAsync("add_extension", ("number", "desk2"), ("server", pbx.Server), ("user", "302"), ("password", secret));
+        Assert.True((await CallAsync("wait_for_registration", ("extension", "301"))).GetProperty("registered").GetBoolean());
+        var b = await CallAsync("wait_for_registration", ("extension", "desk2"));
+        Assert.True(b.GetProperty("registered").GetBoolean());
+        Assert.Equal("Registered", b.GetProperty("status").GetProperty("registration").GetString());
+        Assert.True(pbx.Bindings.ContainsKey("301") && pbx.Bindings.ContainsKey("302"));
+
+        // PBX でのユーザー名（302）でかける。
+        await TalkAsync("301", "302", to: "desk2");
+        Assert.Equal(1, pbx.InvitesForwarded);
+        Assert.True((await CallAsync("wait_for_tone", ("extension", "301"), ("fromExtension", "desk2"))).GetProperty("reached").GetBoolean());
+        Assert.DoesNotContain(secret, (await CallAsync("get_sip_trace", ("full", true), ("last", 200))).GetRawText());
+        Assert.DoesNotContain(secret, (await CallAsync("get_events", ("last", 200))).GetRawText());
+
+        // パスワード違いは、エラーではなく registered: false とわけで分かる。
+        await CallAsync("add_extension", ("number", "303"), ("server", pbx.Server), ("password", "wrong"));
+        var bad = await CallAsync("wait_for_registration", ("extension", "303"));
+        Assert.False(bad.GetProperty("registered").GetBoolean());
+        Assert.Equal("Failed", bad.GetProperty("status").GetProperty("registration").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(bad.GetProperty("status").GetProperty("registration_error").GetString()));
+
+        // 外すと、登録が消える。
+        await CallAsync("remove_extension", ("number", "301"));
+        Assert.False(pbx.Bindings.ContainsKey("301"));
     }
 
     [Fact]

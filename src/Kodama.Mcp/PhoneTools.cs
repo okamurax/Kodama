@@ -28,16 +28,70 @@ public static class PhoneTools
     // ---- 内線 ----
 
     [McpServerTool(Name = "add_extension")]
-    [Description("内線（電話機）を 1 台足す。SIP の UDP ポートを 1 つ開いて待ち受ける。同じサーバーの内線同士は、内線番号で直接かけ合える。")]
+    [Description("内線（電話機）を 1 台足す。SIP の UDP ポートを 1 つ開いて待ち受ける。同じサーバーの内線同士は、内線番号で直接かけ合える。" +
+        "server を指定すると、その PBX（Asterisk など）に登録（REGISTER）し、番号への発信は PBX を通す" +
+        "（登録できたかは wait_for_registration で確かめる。PBX から届くには、Kodama を --bind で PBX から見えるアドレスにして起動しておく）。")]
     public static Task<string> AddExtension(
         PhoneEngine engine,
         [Description("内線番号。英数字と * # . _ + - を 1〜32 字。")] string number,
         [Description("回線の数（同時にできる通話の数）。1〜8。取次ぎ転送には 2 本以上が要る。")] int lines = 1,
-        [Description("SIP を待ち受ける UDP のポート。0 なら空いているポートを自動で選ぶ。")] int port = 0) =>
+        [Description("SIP を待ち受ける UDP のポート。0 なら空いているポートを自動で選ぶ。")] int port = 0,
+        [Description("登録する PBX の場所。ホスト名か IP アドレス（ポートを付けるなら「ホスト:ポート」）。省けば、PBX に登録しない。")] string? server = null,
+        [Description("PBX でのユーザー名。省けば、内線番号と同じ。")] string? user = null,
+        [Description("PBX のパスワード。")] string? password = null,
+        [Description("PBX のパスワードを入れてある環境変数の名前（パスワードを会話に書きたくないとき。password の代わりに使う）。")] string? passwordEnv = null,
+        [Description("登録の期限（秒）。10〜86400。期限の前に自動で登録し直す。")] int expirySeconds = SipAccount.DefaultExpirySeconds) =>
         Run(() =>
         {
-            var ext = engine.AddExtension(number, port, lines);
+            SipAccount? account = null;
+            if (server != null)
+            {
+                if (password != null && passwordEnv != null)
+                {
+                    throw new ArgumentException("password と passwordEnv は、どちらか片方だけを指定してください。");
+                }
+                var secret = password;
+                if (passwordEnv != null)
+                {
+                    secret = passwordEnv.Length is > 0 and <= 128 && !passwordEnv.Contains('=') && !passwordEnv.Contains('\0')
+                        ? Environment.GetEnvironmentVariable(passwordEnv)
+                        : null;
+                    if (secret == null)
+                    {
+                        throw new ArgumentException("passwordEnv の環境変数がありません（Kodama を起動した環境に設定してください）。");
+                    }
+                }
+                account = new SipAccount(server, user ?? number, secret ?? "", expirySeconds);
+            }
+            else if (user != null || password != null || passwordEnv != null || expirySeconds != SipAccount.DefaultExpirySeconds)
+            {
+                throw new ArgumentException("user・password・passwordEnv・expirySeconds は、server（登録する PBX）と一緒に指定します。");
+            }
+            var ext = engine.AddExtension(number, port, lines, account);
             return Task.FromResult(ExtensionInfo(ext));
+        });
+
+    [McpServerTool(Name = "wait_for_registration", ReadOnly = true)]
+    [Description("PBX への登録の結果が出るまで待つ。登録できたら registered が true。できなかったら false で、わけは registration_error。" +
+        "時間までに結果が出なければ、registration が Registering のまま返る。")]
+    public static Task<string> WaitForRegistration(
+        PhoneEngine engine,
+        [Description("内線番号（server を指定して足したもの）。")] string extension,
+        [Description("待つ長さ（秒）。0〜60。")] double timeoutSeconds = 10,
+        CancellationToken cancel = default) =>
+        Run(async () =>
+        {
+            var ext = FindExtension(engine, extension);
+            var registered = false;
+            try
+            {
+                registered = await ext.WaitForRegistrationAsync(Seconds(timeoutSeconds, nameof(timeoutSeconds)), cancel);
+            }
+            catch (TimeoutException)
+            {
+                // まだ結果が出ていない。
+            }
+            return new { registered, status = ExtensionInfo(ext) };
         });
 
     [McpServerTool(Name = "remove_extension")]
@@ -427,6 +481,10 @@ public static class PhoneTools
         uri = ext.Uri,
         port = ext.Port,
         tone_hz = ext.ToneHz,
+        // PBX のアカウント（パスワードは返さない）と、登録の状態。
+        account = ext.Account?.ToString(),
+        registration = ext.Registration.ToString(),
+        registration_error = ext.RegistrationError,
         lines = ext.Lines.Select(LineInfo).ToArray(),
     };
 

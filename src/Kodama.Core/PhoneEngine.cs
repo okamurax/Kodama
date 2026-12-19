@@ -95,7 +95,7 @@ public sealed class PhoneEngine : IAsyncDisposable
     /// 内線を 1 台足す。port が 0 なら、空いているポートを OS が選ぶ。
     /// 番号が使えない字・同じ番号がもうある・ポートが取れないときは、足さずに例外を出す。
     /// </summary>
-    public Extension AddExtension(string number, int port = 0, int lines = 1)
+    public Extension AddExtension(string number, int port = 0, int lines = 1, SipAccount? account = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!Extension.IsValidNumber(number))
@@ -118,7 +118,11 @@ public sealed class PhoneEngine : IAsyncDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(lines), lines, $"回線の数は 1〜{Extension.MaxLines} です。");
         }
-        var ext = new Extension(this, number, port, tone, lines);
+        if (account != null)
+        {
+            Extension.ValidateAccount(account);
+        }
+        var ext = new Extension(this, number, port, tone, lines, account);
         if (!_extensions.TryAdd(number, ext))
         {
             ext.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -168,6 +172,20 @@ public sealed class PhoneEngine : IAsyncDisposable
             }
         }
 
+        var isAddress = destination.StartsWith("sip:", StringComparison.OrdinalIgnoreCase)
+            || destination.StartsWith("sips:", StringComparison.OrdinalIgnoreCase) || destination.Contains('@');
+        if (caller.Account is { } account && !isAddress)
+        {
+            // PBX に登録している内線は、番号への発信を PBX に任せる（このエンジンの内線の番号でも、PBX を通す）。
+            if (!Extension.IsValidNumber(destination))
+            {
+                throw new ArgumentException(
+                    $"発信先「{destination}」は番号として読めません（英数字と * # . _ + - を 1〜{Extension.MaxNumberLength} 字）。",
+                    nameof(destination));
+            }
+            return $"sip:{destination}@{account.Server}";
+        }
+
         if (_extensions.TryGetValue(destination, out var ext))
         {
             if (ReferenceEquals(ext, caller))
@@ -210,7 +228,7 @@ public sealed class PhoneEngine : IAsyncDisposable
     }
 
     /// <summary>「ホスト」か「ホスト:ポート」（IPv6 は [..] か [..]:ポート）で、ポートが 1〜65535 か。</summary>
-    private static bool IsValidHostPort(string hostPort)
+    internal static bool IsValidHostPort(string hostPort)
     {
         string host;
         string? port = null;

@@ -1,6 +1,7 @@
 using System.Net;
 using Kodama.Core.Audio;
 using SIPSorcery.SIP;
+using SIPSorcery.SIP.App;
 
 namespace Kodama.Core;
 
@@ -36,6 +37,115 @@ public sealed class Extension : IAsyncDisposable
     private readonly Queue<string> _inviteOrder = new();
     private int _toneHz;
     private int _disposed;
+
+    private readonly SIPRegistrationUserAgent? _registration;
+    private readonly List<TaskCompletionSource<bool>> _registrationWaiters = new();
+    private readonly TaskCompletionSource _unregistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private RegistrationState _registrationState;
+    private string? _registrationError;
+
+    /// <summary>PBX のアカウント。PBX に登録しない内線なら null。</summary>
+    public SipAccount? Account { get; }
+
+    /// <summary>PBX への登録の状態。</summary>
+    public RegistrationState Registration
+    {
+        get { lock (_lock) { return _registrationState; } }
+    }
+
+    /// <summary>登録できなかったわけ（状態が Failed のとき）。</summary>
+    public string? RegistrationError
+    {
+        get { lock (_lock) { return _registrationError; } }
+    }
+
+    /// <summary>
+    /// PBX への登録の結果が出るまで待つ。登録できたら true、できなかったら false（わけは RegistrationError）。
+    /// 時間までに結果が出なければ TimeoutException。アカウントの無い内線では InvalidOperationException。
+    /// </summary>
+    public async Task<bool> WaitForRegistrationAsync(TimeSpan timeout, CancellationToken cancel = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (timeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
+        }
+        var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_lock)
+        {
+            switch (_registrationState)
+            {
+                case RegistrationState.None:
+                    throw new InvalidOperationException($"内線 {Number} には PBX のアカウントが無いので、登録しません。");
+                case RegistrationState.Registered:
+                    return true;
+                case RegistrationState.Failed:
+                    return false;
+            }
+            _registrationWaiters.Add(waiter);
+        }
+        try
+        {
+            return await waiter.Task.WaitAsync(timeout, cancel).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"内線 {Number} の PBX への登録の結果が、{timeout.TotalSeconds:0.#} 秒待っても出ません。");
+        }
+        finally
+        {
+            lock (_lock) { _registrationWaiters.Remove(waiter); }
+        }
+    }
+
+    private void SetRegistration(RegistrationState state, string? error, string text)
+    {
+        TaskCompletionSource<bool>[] waiters;
+        lock (_lock)
+        {
+            if (_registrationState == state && _registrationError == error)
+            {
+                return;
+            }
+            _registrationState = state;
+            _registrationError = error;
+            waiters = state == RegistrationState.Registering ? [] : _registrationWaiters.ToArray();
+            if (waiters.Length > 0)
+            {
+                _registrationWaiters.Clear();
+            }
+        }
+        _engine.Log(Number, text);
+        foreach (var waiter in waiters)
+        {
+            waiter.TrySetResult(state == RegistrationState.Registered);
+        }
+    }
+
+    /// <summary>アカウントの中身を確かめる。おかしければ ArgumentException。</summary>
+    internal static void ValidateAccount(SipAccount account)  // SipAccount.Validate から呼ぶ
+    {
+        // ホスト名・IP アドレス・ポートに使う字だけ（空白や改行などが SIP のメッセージに混ざらないように）。
+        if (string.IsNullOrWhiteSpace(account.Server) || account.Server.Length > SipAccount.MaxServerLength
+            || !account.Server.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or ':' or '[' or ']')
+            || !PhoneEngine.IsValidHostPort(account.Server))
+        {
+            throw new ArgumentException("PBX の場所は、ホスト名か IP アドレス（ポートを付けるなら「ホスト:ポート」）で書いてください。", nameof(account));
+        }
+        if (!IsValidNumber(account.User))
+        {
+            throw new ArgumentException($"PBX のユーザー名に使えるのは、英数字と * # . _ + - を 1〜{MaxNumberLength} 字です。", nameof(account));
+        }
+        if (account.Password == null || account.Password.Length > SipAccount.MaxPasswordLength)
+        {
+            throw new ArgumentException($"PBX のパスワードは {SipAccount.MaxPasswordLength} 字までです。", nameof(account));
+        }
+        if (account.ExpirySeconds is < SipAccount.MinExpirySeconds or > SipAccount.MaxExpirySeconds)
+        {
+            throw new ArgumentException(
+                $"登録の期限は {SipAccount.MinExpirySeconds}〜{SipAccount.MaxExpirySeconds} 秒です。", nameof(account));
+        }
+    }
 
     /// <summary>内線番号。</summary>
     public string Number { get; }
@@ -92,11 +202,12 @@ public sealed class Extension : IAsyncDisposable
     /// <summary>DTMF に使える字か（0〜9・*・#・A〜D。小文字の a〜d も）。</summary>
     public static bool IsValidDtmf(string? digits) => Line.IsValidDtmf(digits);
 
-    internal Extension(PhoneEngine engine, string number, int port, int toneHz, int lines)
+    internal Extension(PhoneEngine engine, string number, int port, int toneHz, int lines, SipAccount? account = null)
     {
         _engine = engine;
         Number = number;
         _toneHz = toneHz;
+        Account = account;
 
         // 先にポートを取る（取れなければ、ここで例外になり、何も残らない）。
         SIPUDPChannel channel;
@@ -126,6 +237,89 @@ public sealed class Extension : IAsyncDisposable
             _lines[i] = new Line(engine, this, _transport, i);
         }
         _lines[0].StateChanged += (_, from, to) => StateChanged?.Invoke(this, from, to);
+
+        if (account != null)
+        {
+            // PBX に登録する。期限の前の登録し直しと、失敗したときのやり直しは、SIPRegistrationUserAgent がする。
+            _registrationState = RegistrationState.Registering;
+            _registration = new SIPRegistrationUserAgent(
+                _transport, account.User, account.Password, account.Server, account.ExpirySeconds,
+                RegisterTimeoutSeconds, RegisterRetrySeconds, RegisterAttempts, true, true);
+            _registration.RegistrationSuccessful += (_, _) =>
+                SetRegistration(RegistrationState.Registered, null, $"PBX に登録した（{account}）");
+            _registration.RegistrationFailed += (_, response, error) => OnRegistrationFailed(response, error, false);
+            _registration.RegistrationTemporaryFailure += (_, response, error) => OnRegistrationFailed(response, error, true);
+            _registration.RegistrationRemoved += (_, _) => _unregistered.TrySetResult();
+            _engine.Log(Number, $"PBX に登録を頼む（{account}）");
+            _ = StartRegistrationAsync(account);
+        }
+    }
+
+    /// <summary>
+    /// PBX の場所（IP アドレスとポート）を先に調べてから、登録を始める。
+    /// SIPRegistrationUserAgent に名前を引かせると、SIP の答えを処理するスレッドを止めて待つので、
+    /// 内線が多いときに全体が遅くなる。場所を渡しておけば、引かない。
+    /// </summary>
+    private async Task StartRegistrationAsync(SipAccount account)
+    {
+        try
+        {
+            var endPoint = await ResolveServerAsync(account.Server, _engine.BindAddress.AddressFamily).ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+            _registration!.OutboundProxy = new SIPEndPoint(SIPProtocolsEnum.udp, endPoint);
+            _registration.Start();
+        }
+        catch (Exception ex)
+        {
+            SetRegistration(RegistrationState.Failed, $"PBX の場所（{account.Server}）が分からない",
+                $"PBX に登録できなかった（PBX の場所 {account.Server} が分からない: {ex.Message}）");
+        }
+    }
+
+    /// <summary>「ホスト」「ホスト:ポート」を、IP アドレスとポートにする（ポートを省けば 5060）。</summary>
+    internal static async Task<IPEndPoint> ResolveServerAsync(string server, System.Net.Sockets.AddressFamily family)
+    {
+        const int defaultPort = 5060;
+        if (IPEndPoint.TryParse(server, out var literal))
+        {
+            return literal.Port == 0 ? new IPEndPoint(literal.Address, defaultPort) : literal;
+        }
+        var host = server;
+        var port = defaultPort;
+        var colon = server.LastIndexOf(':');
+        if (colon > 0)
+        {
+            host = server[..colon];
+            port = int.Parse(server[(colon + 1)..], System.Globalization.CultureInfo.InvariantCulture);
+        }
+        var addresses = await Dns.GetHostAddressesAsync(host).ConfigureAwait(false);
+        var address = Array.Find(addresses, a => a.AddressFamily == family)
+            ?? throw new InvalidOperationException("待ち受けているアドレスと同じ種類（IPv4・IPv6）のアドレスが無い");
+        return new IPEndPoint(address, port);
+    }
+
+    /// <summary>登録の答えを待つ長さ（秒）。</summary>
+    private const int RegisterTimeoutSeconds = 5;
+
+    /// <summary>登録に失敗してから、やり直すまでの長さ（秒）。</summary>
+    private const int RegisterRetrySeconds = 10;
+
+    /// <summary>登録を試す回数。</summary>
+    private const int RegisterAttempts = 3;
+
+    /// <summary>登録を取り消すのを待つ長さ（ミリ秒）。</summary>
+    private const int UnregisterWaitMs = 1000;
+
+    private void OnRegistrationFailed(SIPResponse? response, string? error, bool willRetry)
+    {
+        var why = response != null
+            ? $"{(int)response.Status} {response.ReasonPhrase}"
+            : string.IsNullOrWhiteSpace(error) ? "PBX から答えが無い" : error;
+        SetRegistration(RegistrationState.Failed, why,
+            $"PBX に登録できなかった（{why}）" + (willRetry ? "。あとでやり直す" : ""));
     }
 
     // ---- 回線 1 への近道 ----
@@ -298,7 +492,25 @@ public sealed class Extension : IAsyncDisposable
             return SendResponseAsync(request, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist);
         }
 
-        return AssignInvite(callId, null) ? Task.CompletedTask : SendBusyAsync(request, from);
+        if (!AssignInvite(callId, null))
+        {
+            return SendBusyAsync(request, from);
+        }
+        // 受けると決めた回線に、この INVITE が本当に届くかを見張る（SIPUserAgent が黙って無視することがある）。
+        int index;
+        lock (_lock) { index = _inviteDecisions.GetValueOrDefault(callId, -1); }
+        if (index >= 0)
+        {
+            _lines[index].WatchInvite(request);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>回線が受け損ねた INVITE に、今は出られないと返す。</summary>
+    internal void RejectUnavailable(SIPRequest invite)
+    {
+        lock (_lock) { RememberInvite(invite.Header.CallId ?? "", -1); }
+        _ = SendResponseAsync(invite, SIPResponseStatusCodesEnum.TemporarilyUnavailable);
     }
 
     private async Task SendResponseAsync(SIPRequest request, SIPResponseStatusCodesEnum status)
@@ -332,6 +544,34 @@ public sealed class Extension : IAsyncDisposable
         catch
         {
             // 片付けの途中の失敗は無視する。
+        }
+        if (_registration != null)
+        {
+            // 登録を取り消す（登録できていたときだけ、PBX の答えを少し待つ）。
+            bool registered;
+            TaskCompletionSource<bool>[] waiters;
+            lock (_lock)
+            {
+                registered = _registrationState == RegistrationState.Registered;
+                waiters = _registrationWaiters.ToArray();
+                _registrationWaiters.Clear();
+            }
+            foreach (var waiter in waiters)
+            {
+                waiter.TrySetException(new ObjectDisposedException(nameof(Extension)));
+            }
+            try
+            {
+                _registration.Stop(registered);
+                if (registered)
+                {
+                    await Task.WhenAny(_unregistered.Task, Task.Delay(UnregisterWaitMs)).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // 片付けの途中の失敗は無視する。
+            }
         }
         _transport.Shutdown();
     }

@@ -249,8 +249,10 @@ public sealed class Line
             // 転送先への発信は、この内線からのものと名乗る（SIPUserAgent に任せると、名無しになる）。
             if (descriptor != null)
             {
-                descriptor.Username = Number;
-                descriptor.From = $"<{Uri}>";
+                var account = Owner.Account;
+                descriptor.Username = account?.User ?? Number;
+                descriptor.Password = account?.Password;
+                descriptor.From = $"<{account?.Uri ?? Uri}>";
             }
         };
         _ua.OnTransferToTargetSuccessful += OnTransferSucceeded;
@@ -276,8 +278,10 @@ public sealed class Line
         ThrowIfDisposed();
         var uri = _engine.ResolveDestination(destination, Owner);
 
+        // PBX に登録している内線は、PBX のユーザーとして名乗り、認証を求められたらパスワードで答える。
+        var account = Owner.Account;
         var attempt = new DialAttempt(new SIPCallDescriptor(
-            Number, null, uri, $"<{Uri}>", $"<{uri}>", null, null, null,
+            account?.User ?? Number, account?.Password, uri, $"<{account?.Uri ?? Uri}>", $"<{uri}>", null, null, null,
             SIPCallDirection.Out, "application/sdp", null, null));
         Task previous;
         Task<bool> result;
@@ -972,7 +976,36 @@ public sealed class Line
             Log($"相手が替わった（取次ぎ転送）: {invite?.Header.From?.FromURI}");
             TryTransition(ExtensionState.InCall, Connected);
         }
+        // SIPUserAgent は、引き継ぎの INVITE に出る前に、前の相手を保留にする。その保留のやり取りと、新しい相手への
+        // 返事が行き違うと、音の向きが「保留」のまま残り、新しい相手の音が出なくなることがある。
+        // 落ち着いてから、新しい相手に「送り受けの両方」の向きを出し直して、そろえる。
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(ReplacedSettleMs).ConfigureAwait(false);
+            lock (_holdLock)
+            {
+                lock (_lock)
+                {
+                    if (Array.IndexOf(Connected, _state) < 0 || _localHold || Volatile.Read(ref _disposed) != 0)
+                    {
+                        return;
+                    }
+                }
+                try
+                {
+                    _ua.TakeOffHold();
+                }
+                catch (Exception ex)
+                {
+                    // 行き違いで通話が終わっていた、など。
+                    Log($"取次ぎ転送のあと、音の向きを出し直せなかった（{ex.Message}）");
+                }
+            }
+        });
     }
+
+    /// <summary>取次ぎ転送で相手が替わってから、音の向きを出し直すまでの長さ（ミリ秒）。</summary>
+    private const int ReplacedSettleMs = 300;
 
     /// <summary>転送を頼まれた（相手から REFER が来た）。通話中なら受ける。</summary>
     private bool OnTransferRequested(SIPUserField? referTo, string? referredBy)
@@ -1286,6 +1319,78 @@ public sealed class Line
         ExtensionState state, TimeSpan timeout, CancellationToken cancel = default) =>
         WaitForStateAsync(s => s == state, timeout, cancel);
 
+    /// <summary>SIPUserAgent から着信として渡された INVITE の Call-ID（最近のもの）。</summary>
+    private readonly HashSet<string> _offered = new(StringComparer.Ordinal);
+    private readonly Queue<string> _offeredOrder = new();
+    private const int MaxRememberedOffers = 64;
+
+    /// <summary>届くかを見張っている INVITE の Call-ID（最近のもの）。</summary>
+    private readonly HashSet<string> _watched = new(StringComparer.Ordinal);
+    private readonly Queue<string> _watchedOrder = new();
+
+    /// <summary>INVITE が SIPUserAgent から渡されるのを待つ長さ（ミリ秒）。</summary>
+    private const int InviteWatchMs = 300;
+
+    /// <summary>掃除のあと、送り直された INVITE が渡されるのを待つ長さ（ミリ秒）。</summary>
+    private const int InviteRetryWatchMs = 2500;
+
+    /// <summary>
+    /// 内線がこの回線に割り当てた INVITE が、SIPUserAgent から着信として渡されるかを見張る。
+    /// SIPUserAgent は、前の通話の残り（転送の行き違いなどで片付かなかったもの）があると、新しい INVITE を
+    /// 黙って無視する。回線は待ち受けなのに、かけてきた相手には何も返らず、鳴りもしない。
+    /// 渡されなければ、残りを片付ける（相手が送り直す INVITE で鳴る）。それでも渡されなければ、出られないと返す。
+    /// </summary>
+    internal void WatchInvite(SIPRequest invite)
+    {
+        var callId = invite.Header.CallId ?? "";
+        lock (_lock)
+        {
+            if (_offered.Contains(callId) || !_watched.Add(callId))
+            {
+                return;
+            }
+            _watchedOrder.Enqueue(callId);
+            while (_watchedOrder.Count > MaxRememberedOffers)
+            {
+                _watched.Remove(_watchedOrder.Dequeue());
+            }
+        }
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(InviteWatchMs).ConfigureAwait(false);
+            if (!Missed(callId))
+            {
+                return;
+            }
+            Log("着信を受け損ねた（前の通話の残りがあった）ので、回線を片付けた");
+            try
+            {
+                if (_ua.IsCalling || _ua.IsRinging)
+                {
+                    _ua.Cancel();
+                }
+            }
+            catch (Exception)
+            {
+            }
+            ClearUa();
+            await Task.Delay(InviteRetryWatchMs).ConfigureAwait(false);
+            if (Missed(callId))
+            {
+                Log("着信を受けられなかった（今は出られないと返した）");
+                Owner.RejectUnavailable(invite);
+            }
+        });
+
+        bool Missed(string id)
+        {
+            lock (_lock)
+            {
+                return !_offered.Contains(id) && _state == ExtensionState.Idle && Volatile.Read(ref _disposed) == 0;
+            }
+        }
+    }
+
     private void OnIncomingCall(SIPUserAgent ua, SIPRequest invite)
     {
         var from = invite.Header.From?.FromURI?.ToString() ?? "(不明)";
@@ -1302,6 +1407,17 @@ public sealed class Line
         {
             // ほかの回線が受ける・話し中で内線が断る（ここでは何もしない）。
             return;
+        }
+        lock (_lock)
+        {
+            if (_offered.Add(callId))
+            {
+                _offeredOrder.Enqueue(callId);
+                while (_offeredOrder.Count > MaxRememberedOffers)
+                {
+                    _offered.Remove(_offeredOrder.Dequeue());
+                }
+            }
         }
 
         // 受けると決めたあとで、自分で発信を始めていたら、断る。
