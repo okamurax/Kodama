@@ -17,8 +17,8 @@
 
     <!-- テンキーのボタン。 -->
     <Style x:Key="Key" TargetType="Button">
-      <Setter Property="FontSize" Value="20" />
-      <Setter Property="Height" Value="46" />
+      <Setter Property="FontSize" Value="18" />
+      <Setter Property="Height" Value="40" />
       <Setter Property="Margin" Value="3" />
       <Setter Property="Background" Value="White" />
       <Setter Property="BorderBrush" Value="{StaticResource Line}" />
@@ -39,7 +39,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="14,4">
+            <Border x:Name="Tab" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="12,2">
               <ContentPresenter x:Name="Text" TextElement.Foreground="{StaticResource Muted}" />
             </Border>
             <ControlTemplate.Triggers>

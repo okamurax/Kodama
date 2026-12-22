@@ -75,8 +75,7 @@ public sealed class SshConnection
 /// </summary>
 public sealed class SshConnections
 {
-    public static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Kodama", "Connections.txt");
+    public static readonly string FilePath = Path.Combine(DataFolder.Roaming, "Connections.txt");
 
     public List<SshConnection> Entries { get; } = new();
 

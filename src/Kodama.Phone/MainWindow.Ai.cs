@@ -21,8 +21,7 @@ public partial class MainWindow
     private TerminalView? _aiTerminal;
 
     /// <summary>AI の作業フォルダ。指示・台本・接続先の一覧・PBX から写したファイルを置く。</summary>
-    private static readonly string AiFolder = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kodama", "Ai");
+    private static readonly string AiFolder = Path.Combine(DataFolder.Local, "Ai");
 
     private static string AiSshFolder => Path.Combine(AiFolder, "ssh");
     private static string AiWorkFolder => Path.Combine(AiFolder, "files");

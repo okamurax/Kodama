@@ -32,8 +32,7 @@ public partial class MainWindow : Window
     private readonly Ringer _ringer = new();
     private readonly RingTracker _ringTracker = new();
     private readonly AddressBook _addressBook = new();
-    private static readonly string AddressBookPath = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Kodama", "AddressBook.csv");
+    private static readonly string AddressBookPath = System.IO.Path.Combine(DataFolder.Roaming, "AddressBook.csv");
     private readonly ClipPlayer _tonePlayer = new();
     private readonly CallToneTracker _callToneTracker = new();
     private CallTone _callTone = CallTone.None;
@@ -65,6 +64,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        FitToScreen();
+        ContentRendered += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(FitHeightToPhonePanel));
         PhoneList.ItemsSource = _phones;
         EventList.ItemsSource = _events;
         TraceList.ItemsSource = _trace;
@@ -86,6 +87,38 @@ public partial class MainWindow : Window
         _timer.Tick += (_, _) => RefreshAll();
         _timer.Start();
         UpdateButtons();
+    }
+
+    /// <summary>
+    /// 窓の大きさ（MainWindow.xaml の 1240×790）が画面（タスクバーを除いた所）より大きければ、画面に収めて真ん中に置く
+    /// （2026-12-22 持ち主の希望。低い画面では窓の下がはみ出し、全画面にしないと操作画面にスクロールバーが出た）。
+    /// </summary>
+    private void FitToScreen()
+    {
+        var area = SystemParameters.WorkArea;
+        if (Width <= area.Width && Height <= area.Height) return;
+        Width = Math.Max(MinWidth, Math.Min(Width, area.Width));
+        Height = Math.Max(MinHeight, Math.Min(Height, area.Height));
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = area.Left + Math.Max(0, (area.Width - Width) / 2);
+        Top = area.Top + Math.Max(0, (area.Height - Height) / 2);
+    }
+
+    /// <summary>
+    /// 起動したとき、窓の高さを、電話機の操作画面がスクロールせずにちょうど入る高さにする（2026-12-22 持ち主の希望。
+    /// 前は 940 で、下が余って長すぎた）。余っていれば縮め、足りなければ画面に入る範囲で伸ばす。
+    /// 電話機が無い（操作画面が出ていない）・最大化しているときは、そのまま（MainWindow.xaml の高さ）。
+    /// </summary>
+    private void FitHeightToPhonePanel()
+    {
+        if (WindowState != WindowState.Normal || PhonePanel.Visibility != Visibility.Visible) return;
+        var spare = PhonePanel.ViewportHeight - PhonePanel.ExtentHeight;
+        if (Math.Abs(spare) < 1) return;
+        var area = SystemParameters.WorkArea;
+        var height = Math.Max(MinHeight, Math.Min(area.Height, Height - spare + 2));   // 2 は、行の端数で入りきらないことがないように
+        if (Math.Abs(height - Height) < 1) return;
+        Height = height;
+        if (Top + Height > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height);
     }
 
     private PhoneItem? Selected => PhoneList.SelectedItem as PhoneItem;
@@ -1296,7 +1329,7 @@ public partial class MainWindow : Window
         Grid.SetRow(ActionButtons, beside ? 0 : 1);
         Grid.SetColumn(ActionButtons, beside ? 2 : 0);
         Grid.SetColumnSpan(ActionButtons, beside ? 1 : 3);
-        ActionButtons.Margin = beside ? new Thickness(0) : new Thickness(-3, 7, 0, 0);
+        ActionButtons.Margin = beside ? new Thickness(0) : new Thickness(-3, 2, 0, 0);
         ActionGap.Width = new GridLength(beside ? 7 : 0);
         ActionColumn.Width = new GridLength(beside ? ActionButtons.Width : 0);
     }

@@ -32,8 +32,7 @@ public sealed class SavedPhone
 /// </summary>
 public static class SavedPhones
 {
-    public static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Kodama", "Phones.txt");
+    public static readonly string FilePath = Path.Combine(DataFolder.Roaming, "Phones.txt");
 
     /// <summary>ファイルから読む（無ければ空）。読めない行は飛ばし、その数を skipped に入れる。</summary>
     public static List<SavedPhone> Load(out int skipped)

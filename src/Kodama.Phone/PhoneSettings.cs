@@ -9,8 +9,7 @@ namespace Kodama.Phone;
 /// </summary>
 public sealed class PhoneSettings
 {
-    private static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Kodama", "KodamaPhone.ini");
+    private static readonly string FilePath = Path.Combine(DataFolder.Roaming, "KodamaPhone.ini");
 
     /// <summary>
     /// 画面を GPU を使わずに描くか（true で GPU を使わない。画面からは変えず、KodamaPhone を閉じてから手で書く。次の起動から効く）。

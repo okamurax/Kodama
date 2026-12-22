@@ -179,3 +179,6 @@ PBX の接続先（ターミナルのタブで登録したもの）を名前で�
 | `%APPDATA%\Kodama\Connections.txt` | ターミナルの接続先（パスワードもそのまま） |
 | `%APPDATA%\Kodama\KodamaPhone.ini` | 待ち受けるアドレス・着信音・音量・`SoftwareRendering` など |
 | `%LOCALAPPDATA%\Kodama\Ai` | AI のタブの作業フォルダ |
+
+環境変数 `KODAMA_DATA_DIR` にフォルダを入れて起動すると、上のファイルと AI の作業フォルダを、全部そのフォルダに置く。
+ふだんの設定とは別の設定で、2 つ目の KodamaPhone を動かすときに使う（ふだんの電話機の設定を読むと、同じ電話機として SIP サーバーに登録してしまう）。
