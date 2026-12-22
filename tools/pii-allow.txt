@@ -25,5 +25,6 @@ path:src/Kodama.Phone/Terminal/addon-*.js
 # AI と作ったコミットの Co-Authored-By（個人のアドレスではない）。
 noreply@anthropic.com
 
-# GitHub のユーザー名（リポジトリの持ち主として公開している。LICENSE の著作権者）。
+# GitHub のユーザー名と、LICENSE の著作権者の名前（どちらも公開している。Tsuzuri の LICENSE と同じ）。
 okamurax
+s.okamura
