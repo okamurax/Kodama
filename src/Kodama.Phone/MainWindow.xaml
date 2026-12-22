@@ -1,0 +1,626 @@
+<Window x:Class="Kodama.Phone.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Kodama.Phone"
+        xmlns:avalon="http://icsharpcode.net/sharpdevelop/avalonedit"
+        Title="Kodama" Icon="Icon/kodama.ico" Width="1240" Height="940" MinWidth="1000" MinHeight="600"
+        FontFamily="Yu Gothic UI, Meiryo UI" FontSize="13"
+        Foreground="{StaticResource Ink}" Background="White">
+  <DockPanel>
+
+    <!-- 上の帯: 待ち受けるアドレスと、マイク・スピーカー。2 段目は着信音。 -->
+    <Border DockPanel.Dock="Top" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="12,8">
+      <StackPanel>
+      <DockPanel>
+        <TextBlock Text="Kodama" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,24,0" />
+        <TextBlock Text="待ち受けるアドレス" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource Muted}" />
+        <ComboBox x:Name="BindBox" Width="220" VerticalAlignment="Center" SelectionChanged="OnBindChanged"
+                  ToolTip="SIP と音声を待ち受けるアドレス。SIP サーバーとつなぐときは、SIP サーバーから見えるアドレスにする（変えるときは、電話機を全部外してから）" />
+        <CheckBox x:Name="VoiceBox" Content="マイクとスピーカーで話す" VerticalAlignment="Center" Margin="24,0,8,0"
+                  Checked="OnVoiceChanged" Unchecked="OnVoiceChanged"
+                  ToolTip="印を付けると、選んでいる通話でマイクとスピーカーを使う（ほかの通話は無音）。外すと、識別トーンを送る（試験用）" />
+        <ComboBox x:Name="MicBox" Width="150" VerticalAlignment="Center" Margin="0,0,6,0" SelectionChanged="OnSoundDeviceChanged" ToolTip="マイク" />
+        <ComboBox x:Name="SpeakerBox" Width="150" VerticalAlignment="Center" Margin="0,0,8,0" SelectionChanged="OnSoundDeviceChanged" ToolTip="スピーカー" />
+        <ProgressBar x:Name="MicMeter" Width="70" Height="10" Maximum="60" VerticalAlignment="Center" ToolTip="マイクの音の大きさ" />
+      </DockPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+        <TextBlock Text="着信音" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource Muted}" />
+        <ComboBox x:Name="RingtoneBox" Width="190" VerticalAlignment="Center" SelectionChanged="OnRingtoneChanged"
+                  ToolTip="着信のときに鳴らす音。右上で選んだスピーカーで鳴る（マイクとスピーカーで話していなくても鳴る）。通話中の次の着信は、短い「ピピッ」で知らせる" />
+        <TextBlock Text="音量" VerticalAlignment="Center" Margin="16,0,8,0" Foreground="{StaticResource Muted}" />
+        <Slider x:Name="RingVolumeSlider" Width="120" Minimum="0" Maximum="100" VerticalAlignment="Center"
+                IsMoveToPointEnabled="True" ValueChanged="OnRingVolumeChanged" ToolTip="着信音の大きさ" />
+        <TextBlock x:Name="RingVolumeText" Width="40" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="{StaticResource Muted}" />
+        <Button x:Name="RingPreviewButton" Content="試し聞き" Padding="10,2" VerticalAlignment="Center" Click="OnRingPreview"
+                ToolTip="選んでいる着信音を 1 回鳴らす" />
+      </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- 下の帯: 操作の結果とエラー。 -->
+    <Border DockPanel.Dock="Bottom" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="12,5">
+      <TextBlock x:Name="StatusText" Text="電話機を足してください。" TextTrimming="CharacterEllipsis" />
+    </Border>
+
+    <Grid Margin="12">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="*" MinHeight="200" />
+        <RowDefinition Height="8" />
+        <RowDefinition Height="190" MinHeight="60" />
+      </Grid.RowDefinitions>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="280" />
+        <ColumnDefinition Width="12" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+
+      <!-- 左: 電話機の一覧と、電話機を足す。 -->
+      <DockPanel Grid.Row="0" Grid.Column="0">
+        <TextBlock DockPanel.Dock="Top" Text="電話機" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,6" />
+
+        <!-- 電話機の設定。一覧で電話機を選ぶと、その電話機の設定が入り、直して「書き換える」で直せる（接続先の欄と同じ動き）。
+             「新しく」で欄を空にして、新しい電話機を足す。 -->
+        <Expander DockPanel.Dock="Bottom" Header="電話機の設定" IsExpanded="True" Margin="0,8,0,0">
+          <Grid Margin="0,6,0,0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Grid.Row="0" Text="番号" VerticalAlignment="Center" Margin="0,0,8,4" />
+            <TextBox Grid.Row="0" Grid.Column="1" x:Name="NewNumberBox" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="1" Text="通話の数" VerticalAlignment="Center" Margin="0,0,8,4" />
+            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="NewLinesBox" Margin="0,0,0,4" Width="60" HorizontalAlignment="Left" />
+            <CheckBox Grid.Row="2" Grid.ColumnSpan="2" x:Name="UsePbxBox" Content="SIP サーバーに登録する" Margin="0,4,0,4" />
+            <TextBlock Grid.Row="3" Text="SIP サーバー" VerticalAlignment="Center" Margin="0,0,8,4" />
+            <TextBox Grid.Row="3" Grid.Column="1" x:Name="ServerBox" Margin="0,0,0,4" IsEnabled="{Binding IsChecked, ElementName=UsePbxBox}" ToolTip="ホスト名か IP アドレス。ポートを付けるなら「ホスト:ポート」" />
+            <TextBlock Grid.Row="4" Text="ユーザー" VerticalAlignment="Center" Margin="0,0,8,4" />
+            <TextBox Grid.Row="4" Grid.Column="1" x:Name="UserBox" Margin="0,0,0,4" IsEnabled="{Binding IsChecked, ElementName=UsePbxBox}" />
+            <TextBlock Grid.Row="5" Text="パスワード" VerticalAlignment="Center" Margin="0,0,8,4" />
+            <!-- パスワードは伏せ字にしない（試験と設定に使う道具なので、打ち間違いを目で確かめられるように。2026-12-21 持ち主の判断）。 -->
+            <TextBox Grid.Row="5" Grid.Column="1" x:Name="SipPasswordBox" Margin="0,0,0,4" IsEnabled="{Binding IsChecked, ElementName=UsePbxBox}"
+                     ToolTip="SIP サーバーに登録するパスワード（見えるまま）" />
+            <StackPanel Grid.Row="6" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0">
+              <Button x:Name="PhoneSaveButton" Content="足す" Click="OnPhoneSave"
+                      ToolTip="欄の内容で電話機を足す（一覧で電話機を選んでいれば、その電話機を書き換える。BLF キーはそのまま残す）" />
+              <Button x:Name="PhoneNewButton" Content="新しく" Click="OnPhoneNew" ToolTip="選ぶのをやめて、新しい電話機を足せるようにする" />
+              <Button x:Name="RemoveButton" Content="外す" Click="OnRemovePhone" ToolTip="選んでいる電話機を外す" />
+            </StackPanel>
+          </Grid>
+        </Expander>
+
+        <ListBox x:Name="PhoneList" SelectionChanged="OnPhoneSelected" BorderBrush="{StaticResource Line}" HorizontalContentAlignment="Stretch">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Grid Margin="2,4">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="{Binding Number}" FontSize="17" FontWeight="SemiBold" />
+                  <TextBlock Text="{Binding Uri}" Foreground="{StaticResource Muted}" FontSize="11" />
+                  <TextBlock Text="{Binding PasswordText}" Foreground="{StaticResource Muted}" FontSize="11" TextTrimming="CharacterEllipsis" MaxWidth="190">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock">
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding PasswordText}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                  <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                    <Ellipse Width="8" Height="8" Fill="{Binding RegistrationBrush}" Margin="0,0,5,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding RegistrationText}" FontSize="11" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" MaxWidth="180" />
+                  </StackPanel>
+                </StackPanel>
+                <Border Grid.Column="1" Background="{Binding SummaryBrush}" CornerRadius="4" Padding="8,3" VerticalAlignment="Top">
+                  <TextBlock Text="{Binding Summary}" FontSize="12" />
+                </Border>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+
+      <!-- 右側: タブで、電話機（操作画面とアドレス帳）と、ターミナル（PBX の Asterisk を調べるなど）を切り替える。
+           ターミナルは WebView2（窓を持つ部品）なので、TabControl の中には置かない（タブを替えるたびに外されて作り直される）。
+           2 つの画面を重ねて置き、見えるほうだけを出す。 -->
+      <DockPanel Grid.Row="0" Grid.Column="2">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+          <RadioButton x:Name="PhoneTab" Content="電話機" Style="{StaticResource PageTab}" IsChecked="True" Checked="OnPageTabChanged" />
+          <RadioButton x:Name="TerminalTab" Content="ターミナル" Style="{StaticResource PageTab}" Checked="OnPageTabChanged"
+                       ToolTip="PowerShell。ssh で PBX に入って asterisk -rvvv などで調べる" />
+          <RadioButton x:Name="ConfigTab" Content="Asterisk の設定" Style="{StaticResource PageTab}" Checked="OnPageTabChanged"
+                       ToolTip="PBX の Asterisk の設定ファイル（/etc/asterisk）を、ssh で読んで直す。直したら「保存して反映」" />
+          <RadioButton x:Name="AiTab" Content="AI" Style="{StaticResource PageTab}" Checked="OnPageTabChanged"
+                       ToolTip="Claude Code（claude）。ターミナルのタブの接続先を使って、PBX の Asterisk の設定を調べて直す" />
+        </StackPanel>
+        <Grid>
+          <!-- 電話機のタブ。左が選んだ電話機の操作画面、右がアドレス帳。境目はドラッグで動かせる。 -->
+          <Grid x:Name="PhonePage">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" MinWidth="360" />
+              <ColumnDefinition Width="12" />
+              <ColumnDefinition Width="270" MinWidth="200" />
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="10">
+              <Grid>
+                <TextBlock x:Name="NoPhoneText" Text="左で電話機を選ぶと、ここに操作画面が出ます。" Foreground="{StaticResource Muted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="14" />
+
+                <!-- 窓が低くても操作画面の下（ボタンや波形メーター）まで届くよう、縦にスクロールできる。 -->
+                <ScrollViewer x:Name="PhonePanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <DockPanel>
+                    <!-- 上の段: 左に電話機の名前と SIP サーバーのアカウント、右に通話キー（高さを詰めるため横に並べる。2026-12-21 持ち主の希望）。
+                         通話キーは右の残りの幅で折り返す（通話の数は 8 まで）。 -->
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,2">
+                      <StackPanel DockPanel.Dock="Left" MaxWidth="360" Margin="0,0,16,8">
+                        <StackPanel Orientation="Horizontal">
+                          <TextBlock Text="電話機 " FontSize="20" />
+                          <TextBlock Text="{Binding Number}" FontSize="20" FontWeight="SemiBold" />
+                        </StackPanel>
+                        <TextBlock Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap">
+                          <Run Text="{Binding Uri, Mode=OneWay}" /><Run Text="　" /><Run Text="{Binding Tone, Mode=OneWay}" />
+                        </TextBlock>
+                        <!-- SIP サーバーのアカウント。パスワードも隠さず出す（試験と設定に使う道具なので）。 -->
+                        <TextBlock Text="{Binding AccountDetail}" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" />
+                      </StackPanel>
+
+                      <!-- 通話のボタン（ビジネスフォンの外線キー・SIP 電話機のラインキーにあたる）。押すと、その通話を操作の対象にする。 -->
+                      <ItemsControl ItemsSource="{Binding Lines}" VerticalAlignment="Top">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate>
+                            <WrapPanel />
+                          </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <Button Click="OnLineKey" Tag="{Binding}" Margin="0,0,8,8" Padding="0" Cursor="Hand">
+                              <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                  <Border x:Name="Key" Width="122" Background="{Binding StateBrush}" CornerRadius="6" BorderThickness="2" BorderBrush="Transparent" Padding="10,6">
+                                    <StackPanel>
+                                      <TextBlock Text="{Binding Title}" FontSize="11" />
+                                      <TextBlock Text="{Binding StateText}" FontSize="15" FontWeight="SemiBold" />
+                                      <TextBlock Text="{Binding Duration}" FontSize="11" />
+                                    </StackPanel>
+                                  </Border>
+                                  <ControlTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                      <Setter TargetName="Key" Property="BorderBrush" Value="{StaticResource Accent}" />
+                                    </DataTrigger>
+                                  </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                              </Button.Template>
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </DockPanel>
+
+                    <!-- BLF キー（ほかの内線やパーク保留の置き場を見張るランプ）。押すと、その番号にかける。 -->
+                    <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,1" Padding="0,8,0,4" Margin="0,0,0,10">
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" IsEnabled="{Binding CanUseBlf}">
+                          <TextBox x:Name="BlfTargetBox" Width="90" Padding="4,2" KeyDown="OnBlfTargetKeyDown"
+                                   ToolTip="見張る番号（内線番号やパーク保留の置き場の番号）" />
+                          <Button x:Name="AddBlfButton" Content="BLF キーを足す" Margin="6,0,0,0" Padding="8,2" Click="OnAddBlf" />
+                        </StackPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="BLF" FontWeight="SemiBold" Margin="0,3,12,0" VerticalAlignment="Top" />
+                        <StackPanel>
+                          <ItemsControl ItemsSource="{Binding BlfKeys}">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <WrapPanel />
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate>
+                                <Button Click="OnBlfKey" Tag="{Binding}" ToolTip="{Binding ToolTip}" Margin="0,0,8,6" Padding="0" Cursor="Hand">
+                                  <Button.ContextMenu>
+                                    <ContextMenu>
+                                      <MenuItem Header="このキーを外す" Click="OnRemoveBlf" />
+                                    </ContextMenu>
+                                  </Button.ContextMenu>
+                                  <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                      <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="5" Padding="8,4">
+                                        <StackPanel Orientation="Horizontal">
+                                          <Ellipse Width="14" Height="14" Fill="{Binding Lamp}" Stroke="#9AA5B1" StrokeThickness="1" VerticalAlignment="Center" />
+                                          <TextBlock Text="{Binding Target}" FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center" />
+                                          <TextBlock Text="{Binding StateText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                      </Border>
+                                    </ControlTemplate>
+                                  </Button.Template>
+                                </Button>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                          <TextBlock Text="{Binding BlfHint}" Foreground="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0" />
+                        </StackPanel>
+                      </DockPanel>
+                    </Border>
+
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="200" />
+                      </Grid.ColumnDefinitions>
+
+                      <!-- 表示窓と、操作のボタン。ボタンは表示窓の右に 4 つずつ並べる（2026-12-21 持ち主の希望。前は発信先の欄の下）。
+                           ボタンはテンキーと同じ高さ 46・余白 3 にして、右のテンキーの 1 段目・2 段目とそろえる（表示窓の上の端も 3 下げる）。
+                           幅が足りなければ、表示窓の下に並べる（OnDisplayRowSizeChanged）。 -->
+                      <StackPanel Grid.Column="0" DataContext="{Binding SelectedLine}">
+                        <Grid x:Name="DisplayRow" Margin="0,0,0,12" SizeChanged="OnDisplayRowSizeChanged">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="ActionGap" Width="7" />
+                            <ColumnDefinition x:Name="ActionColumn" Width="364" />
+                          </Grid.ColumnDefinitions>
+                          <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                          </Grid.RowDefinitions>
+                          <Border Grid.Column="0" Background="#1F2933" CornerRadius="6" Padding="16,12" Margin="0,3,0,3">
+                            <StackPanel>
+                              <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding Duration}" Foreground="#E4E7EB" FontSize="20" FontFamily="Consolas" />
+                                <TextBlock Foreground="#9AA5B1" FontSize="12">
+                                  <Run Text="{Binding Title, Mode=OneWay}" />
+                                </TextBlock>
+                              </DockPanel>
+                              <TextBlock Text="{Binding StateText}" Foreground="White" FontSize="26" FontWeight="SemiBold" Margin="0,2,0,0" />
+                              <TextBlock Text="{Binding Remote}" Foreground="#C7D2DC" FontSize="15" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding Audio}" Foreground="#9AA5B1" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap" />
+                              <TextBlock Foreground="#9AA5B1" FontSize="11" TextWrapping="Wrap">
+                                <Run Text="最後の終わり方: " /><Run Text="{Binding EndReason, Mode=OneWay}" />
+                              </TextBlock>
+                            </StackPanel>
+                          </Border>
+
+                          <UniformGrid x:Name="ActionButtons" Grid.Column="2" Columns="4" Width="364" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            <Button x:Name="DialButton" Content="発信" Style="{StaticResource Action}" MinWidth="0" Padding="2,5" Height="46" Margin="3" Click="OnDial" Background="#CDEFD6" />
+                            <Button x:Name="AnswerButton" Content="応答" Style="{StaticResource Action}" MinWidth="0" Padding="2,5" Height="46" Margin="3" Click="OnAnswer" Background="#CDEFD6" />
+                            <Button x:Name="HangupButton" Content="切断" Style="{StaticResource Action}" MinWidth="0" Padding="2,5" Height="46" Margin="3" Click="OnHangup" Background="#F8D0D0" />
+                            <Button x:Name="HoldButton" Content="保留" Style="{StaticResource Action}" MinWidth="0" Padding="2,5" Height="46" Margin="3" Click="OnHold" />
+                            <Button x:Name="TransferButton" Content="転送" Style="{StaticResource Action}" MinWidth="0" Padding="2,5" Height="46" Margin="3" Click="OnTransfer"
+                                    ToolTip="通話の相手を、発信先の欄の相手へ渡す（ブラインド転送）" />
+                            <Button x:Name="AttendedButton" Content="取次ぎ" Style="{StaticResource Action}" MinWidth="0" Padding="2,5" Height="46" Margin="3" Click="OnAttendedTransfer"
+                                    ToolTip="保留にしている通話の相手と、いま話している相手をつなぐ" />
+                            <Button x:Name="TestVoiceButton" Content="テスト音声" Style="{StaticResource Action}" MinWidth="0" Padding="2,5" Height="46" Margin="3" Click="OnTestVoice"
+                                    ToolTip="選んでいる通話で、テスト音声（「こちらは電話機 …です」）をくり返し送る。もう一度押すと止める" />
+                          </UniformGrid>
+                        </Grid>
+
+                        <TextBlock Text="発信先・転送先（電話機の番号か SIP の URI）" Foreground="{StaticResource Muted}" Margin="0,0,0,4" />
+                        <DockPanel Margin="0,0,0,12">
+                          <Button DockPanel.Dock="Right" Content="⌫" MinWidth="44" Margin="6,0,0,0" Click="OnBackspace" ToolTip="1 字消す" />
+                          <TextBox x:Name="DestinationBox" FontSize="20" Padding="6,4" KeyDown="OnDestinationKeyDown" />
+                        </DockPanel>
+
+                        <!-- 波形メーター: 選んでいる通話で、受けている音と送っている音。右端が今。 -->
+                        <local:WaveScope Height="44" Margin="0,10,0,0" Source="{Binding Model.ReceivedWave}" Label="受けている音"
+                                         WaveBrush="#7BD88F" ToolTip="相手から届いている音（右端が今。1 目盛り 10 ミリ秒、高さは -60〜0 dB）" />
+                        <local:WaveScope Height="44" Margin="0,4,0,0" Source="{Binding Model.SentWave}" Label="送っている音"
+                                         WaveBrush="#6CB6FF" ToolTip="相手へ送っている音。マイクで話していればマイクの音、でなければ識別トーン、保留中は保留音" />
+                      </StackPanel>
+
+                      <!-- テンキー。通話中に押すと DTMF を送る。 -->
+                      <StackPanel Grid.Column="2">
+                        <UniformGrid Columns="3">
+                          <Button Style="{StaticResource Key}" Content="1" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="2" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="3" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="4" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="5" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="6" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="7" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="8" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="9" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="*" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="0" Click="OnKey" />
+                          <Button Style="{StaticResource Key}" Content="#" Click="OnKey" />
+                        </UniformGrid>
+                        <TextBlock x:Name="KeyHint" Foreground="{StaticResource Muted}" FontSize="11" Margin="3,6,0,0" TextWrapping="Wrap" />
+                        <TextBlock Foreground="{StaticResource Muted}" FontSize="11" Margin="3,4,0,0" TextWrapping="Wrap" DataContext="{Binding SelectedLine}">
+                          <Run Text="受けた DTMF: " /><Run Text="{Binding ReceivedDtmf, Mode=OneWay}" />
+                        </TextBlock>
+                      </StackPanel>
+                    </Grid>
+                  </DockPanel>
+                </ScrollViewer>
+              </Grid>
+            </Border>
+            <GridSplitter Grid.Column="1" Width="12" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE" />
+
+            <!-- 電話機のタブの右: アドレス帳。押すと編集の欄に入り、2 回押すと（ダブルクリック）選んでいる電話機から発信する。 -->
+            <Border Grid.Column="2" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="10">
+              <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                  <TextBlock x:Name="AddressCountText" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Bottom" />
+                  <TextBlock Text="アドレス帳" FontWeight="SemiBold" FontSize="15" />
+                </DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                  <TextBlock Text="探す" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{StaticResource Muted}" />
+                  <TextBox x:Name="AddressSearchBox" Padding="4,2" TextChanged="OnAddressSearch" ToolTip="名前・番号・メモの一部で絞り込む" />
+                </DockPanel>
+
+                <!-- 編集の欄。 -->
+                <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,8,0,0" Margin="0,6,0,0">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto" />
+                      <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="名前" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="0" Grid.Column="1" x:Name="AddressNameBox" Margin="0,0,0,4" />
+                    <TextBlock Grid.Row="1" Text="番号" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="AddressNumberBox" Margin="0,0,0,4"
+                             ToolTip="押す番号のまま（外線なら頭の 0 も付ける。例: 00600002222）か、SIP の URI。「-」は入れてもよい" />
+                    <TextBlock Grid.Row="2" Text="メモ" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="2" Grid.Column="1" x:Name="AddressNoteBox" Margin="0,0,0,4" />
+                    <WrapPanel Grid.Row="3" Grid.ColumnSpan="2" Margin="0,4,0,0">
+                      <Button x:Name="AddressSaveButton" Content="足す" Click="OnAddressSave" ToolTip="欄の内容をアドレス帳に足す（選んでいる相手があれば、書き換える）" />
+                      <Button Content="新しく" Click="OnAddressNew" ToolTip="選ぶのをやめて、欄を空にする（新しい相手を足すとき）" />
+                      <Button x:Name="AddressDeleteButton" Content="消す" Click="OnAddressDelete" ToolTip="選んでいる相手をアドレス帳から消す" />
+                    </WrapPanel>
+                    <Button Grid.Row="4" Grid.ColumnSpan="2" x:Name="AddressFromCallButton" Content="通話の相手を番号の欄に入れる" HorizontalAlignment="Left"
+                            Click="OnAddressFromCall" ToolTip="選んでいる通話（いま話している・最後に話した）の相手の番号を、番号の欄に入れる" />
+                  </Grid>
+                </Border>
+
+                <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                  <Button x:Name="AddressDialButton" Content="発信" Background="#CDEFD6" Click="OnAddressDial" ToolTip="選んでいる電話機から、この相手に発信する" />
+                  <Button x:Name="AddressToDestinationButton" Content="発信先の欄に入れる" Click="OnAddressToDestination"
+                          ToolTip="この相手の番号を、発信先・転送先の欄に入れる（転送や取次ぎに使う）" />
+                </WrapPanel>
+
+                <ListBox x:Name="AddressList" BorderBrush="{StaticResource Line}" HorizontalContentAlignment="Stretch"
+                         SelectionChanged="OnAddressSelected" MouseDoubleClick="OnAddressDoubleClick">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Margin="2,3">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Number}" Foreground="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Note}" Foreground="{StaticResource Muted}" FontSize="11" TextTrimming="CharacterEllipsis">
+                          <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding Note}" Value="">
+                                  <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </TextBlock.Style>
+                        </TextBlock>
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </Border>
+          </Grid>
+
+          <!-- Asterisk の設定のタブ。ターミナルのタブの接続先を使って ssh でつなぎ、/etc/asterisk の設定ファイルを読み書きする（MainWindow.Config.cs）。
+               保存すると、同じ場所に控えを作ってから書く。「保存して反映」で、そのファイルを Asterisk に読み込み直させる。 -->
+          <DockPanel x:Name="ConfigPage" Visibility="Collapsed">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+              <TextBlock Text="接続先" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource Muted}" />
+              <ComboBox x:Name="ConfigTargetBox" Width="200" DisplayMemberPath="Name" VerticalAlignment="Center"
+                        ToolTip="ターミナルのタブで登録した接続先。パスワード（か「引数」の -i 鍵のファイル）で入る" />
+              <Button x:Name="ConfigConnectButton" Content="つなぐ" Click="OnConfigConnect" Margin="8,0,0,0" VerticalAlignment="Center"
+                      ToolTip="選んだ接続先に ssh でつなぎ、設定ファイルを読み込む" />
+              <TextBlock x:Name="ConfigTargetText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{StaticResource Muted}"
+                         TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+              <ComboBox DockPanel.Dock="Right" x:Name="ConfigOtherBox" Width="190" VerticalAlignment="Center" SelectionChanged="OnConfigOtherFile"
+                        ToolTip="/etc/asterisk のほかの設定ファイルを、タブに足して開く" />
+              <TextBlock DockPanel.Dock="Right" Text="ほかのファイルを開く" VerticalAlignment="Center" Margin="8,0,6,0" Foreground="{StaticResource Muted}" />
+              <ListBox x:Name="ConfigFileTabs" BorderThickness="0" Background="Transparent" SelectionChanged="OnConfigFileSelected"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Title}" FontFamily="Consolas" FontSize="13" Padding="8,3" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+
+            <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+              <WrapPanel DockPanel.Dock="Top">
+                <Button x:Name="ConfigSaveReloadButton" Content="保存して反映" Click="OnConfigSaveReload" Background="#CDEFD6"
+                        ToolTip="控えを作ってから保存し、そのファイルを Asterisk に読み込み直させる（pjsip.conf なら module reload res_pjsip.so）" />
+                <Button x:Name="ConfigSaveButton" Content="保存" Click="OnConfigSave" ToolTip="控えを作ってから保存する（Asterisk には読み込み直させない）" />
+                <Button x:Name="ConfigReloadButton" Content="反映だけ" Click="OnConfigReload" ToolTip="保存せずに、サーバーにあるファイルを Asterisk に読み込み直させる" />
+                <Button x:Name="ConfigRevertButton" Content="読み込み直す" Click="OnConfigRevert" ToolTip="直したところを捨てて、サーバーのファイルを読み込み直す" />
+                <TextBlock x:Name="ConfigFileState" VerticalAlignment="Center" Margin="6,0,0,6" Foreground="{StaticResource Muted}" />
+              </WrapPanel>
+              <TextBox x:Name="ConfigOutput" Height="120" IsReadOnly="True" FontFamily="Consolas, MS Gothic" FontSize="12"
+                       TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                       Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" />
+            </DockPanel>
+
+            <Border BorderBrush="{StaticResource Line}" BorderThickness="1">
+              <avalon:TextEditor x:Name="ConfigEditor" ShowLineNumbers="True" FontFamily="Consolas, MS Gothic" FontSize="13"
+                                 HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" IsEnabled="False"
+                                 TextChanged="OnConfigTextChanged" />
+            </Border>
+          </DockPanel>
+
+          <!-- AI のタブ。ターミナルの中で Claude Code（claude）が動く（MainWindow.Ai.cs。初めてタブを開いたときに作る）。
+               claude は、ターミナルのタブの接続先を使い、KodamaPhone が置いた台本（pbx.ps1）で PBX に入る。 -->
+          <DockPanel x:Name="AiPage" Visibility="Collapsed">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+              <Button DockPanel.Dock="Right" Content="フォルダを開く" Click="OnAiOpenFolder" Margin="6,0,0,0" VerticalAlignment="Center"
+                      ToolTip="AI の作業フォルダ（AI への指示・台本・PBX から写した設定ファイル）を開く。CLAUDE.md を置けば、AI へのメモになる" />
+              <Button DockPanel.Dock="Right" Content="起動し直す" Click="OnAiRestart" Margin="0" VerticalAlignment="Center"
+                      ToolTip="claude を終わらせて、新しく起動する（前の会話は、起動したあとで /resume で選べる）" />
+              <TextBlock Text="接続先の名前で頼む（例:「拠点 B の PBX の内線を見せて」）。Shift+Enter で改行"
+                         TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{StaticResource Muted}" />
+            </DockPanel>
+            <Border x:Name="AiHost" Background="#101827" CornerRadius="6" Padding="0" />
+          </DockPanel>
+
+          <!-- ターミナルのタブ。左がターミナル（初めてタブを開いたときに作る。Terminal/TerminalView.cs）、右が接続先。
+               接続先を選んで「接続」を押すと、ターミナルで ssh を起動する（MainWindow.Terminal.cs）。境目はドラッグで動かせる。 -->
+          <Grid x:Name="TerminalPage" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" MinWidth="240" />
+              <ColumnDefinition Width="8" />
+              <ColumnDefinition Width="260" MinWidth="200" />
+            </Grid.ColumnDefinitions>
+            <Border x:Name="TerminalHost" Grid.Column="0" Background="#101827" CornerRadius="6" Padding="0" />
+            <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE" />
+
+            <Border Grid.Column="2" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="10">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="接続先" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,6" />
+
+                <!-- 編集の欄。 -->
+                <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,8,0,0" Margin="0,6,0,0">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto" />
+                      <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="名前" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="0" Grid.Column="1" x:Name="SshNameBox" Margin="0,0,0,4" ToolTip="一覧に出す名前（例: 拠点 A の PBX）" />
+                    <TextBlock Grid.Row="1" Text="ホスト" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="SshHostBox" Margin="0,0,0,4" ToolTip="IP アドレスかホスト名（例: 192.168.101.10）" />
+                    <TextBlock Grid.Row="2" Text="ポート" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="2" Grid.Column="1" x:Name="SshPortBox" Text="22" Margin="0,0,0,4" Width="70" HorizontalAlignment="Left"
+                             ToolTip="ssh のポート（既定は 22）" />
+                    <TextBlock Grid.Row="3" Text="ユーザー" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="3" Grid.Column="1" x:Name="SshUserBox" Margin="0,0,0,4" ToolTip="ログインするユーザー名（例: labadmin）。空なら Windows のユーザー名" />
+                    <TextBlock Grid.Row="4" Text="パスワード" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="4" Grid.Column="1" x:Name="SshPasswordBox" Margin="0,0,0,4"
+                             ToolTip="見えるまま残す（試験と設定に使う道具なので隠さない）。ssh には渡さないので、尋ねられたら「パスワードを打つ」を押す" />
+                    <TextBlock Grid.Row="5" Text="引数" VerticalAlignment="Center" Margin="0,0,8,4" />
+                    <TextBox Grid.Row="5" Grid.Column="1" x:Name="SshOptionsBox" Margin="0,0,0,4"
+                             ToolTip="ssh に足す引数。空でよい（例: -i C:\Users\me\.ssh\id_ed25519）" />
+                    <TextBlock Grid.Row="6" Text="メモ" VerticalAlignment="Top" Margin="0,3,8,4" />
+                    <TextBox Grid.Row="6" Grid.Column="1" x:Name="SshNoteBox" Margin="0,0,0,4" Height="110"
+                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                             ToolTip="何でも書いてよい（Asterisk の版、SIP サーバーの設定、HGW の管理画面の場所など）" />
+                    <WrapPanel Grid.Row="7" Grid.ColumnSpan="2" Margin="0,4,0,0">
+                      <Button x:Name="SshSaveButton" Content="足す" Click="OnSshSave" ToolTip="欄の内容を一覧に足す（選んでいる接続先があれば、書き換える）" />
+                      <Button Content="新しく" Click="OnSshNew" ToolTip="選ぶのをやめて、欄を空にする（新しい接続先を足すとき）" />
+                      <Button x:Name="SshDeleteButton" Content="消す" Click="OnSshDelete" ToolTip="選んでいる接続先を一覧から消す" />
+                    </WrapPanel>
+                    <TextBlock Grid.Row="8" Grid.ColumnSpan="2" x:Name="SshCommandText" Foreground="{StaticResource Muted}" FontSize="11"
+                               FontFamily="Consolas" TextWrapping="Wrap" Margin="0,2,0,0" />
+                  </Grid>
+                </Border>
+
+                <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                  <Button x:Name="SshConnectButton" Content="接続" Style="{StaticResource Action}" Background="#CDEFD6" Click="OnSshConnect"
+                          ToolTip="選んでいる接続先に、ターミナルで ssh する（パスワードは ssh が尋ねる）" />
+                  <Button x:Name="SshPasswordButton" Content="パスワードを打つ" Style="{StaticResource Action}" Click="OnSshTypePassword"
+                          ToolTip="選んでいる接続先のパスワードを、ターミナルに打って Enter を押す（ssh や sudo に尋ねられたときに）" />
+                </WrapPanel>
+
+                <ListBox x:Name="SshList" BorderBrush="{StaticResource Line}" HorizontalContentAlignment="Stretch"
+                         SelectionChanged="OnSshSelected" MouseDoubleClick="OnSshDoubleClick">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Margin="2,3">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Target}" Foreground="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </Border>
+          </Grid>
+        </Grid>
+      </DockPanel>
+
+      <!-- 上と下の境目。ドラッグで、下の記録の高さを変えられる。 -->
+      <GridSplitter Grid.Row="1" Grid.ColumnSpan="3" Height="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                    ResizeDirection="Rows" Background="Transparent" Cursor="SizeNS" ToolTip="ドラッグで、下の記録の高さを変える" />
+
+      <!-- 下: 起きたこと・SIP のやり取り・選んだ SIP のメッセージの中身を、左右に並べていつも出す。境目はドラッグで動かせる。 -->
+      <Grid Grid.Row="2" Grid.ColumnSpan="3">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" MinWidth="160" />
+          <ColumnDefinition Width="8" />
+          <ColumnDefinition Width="*" MinWidth="160" />
+          <ColumnDefinition Width="6" />
+          <ColumnDefinition Width="*" MinWidth="160" />
+        </Grid.ColumnDefinitions>
+        <DockPanel Grid.Column="0">
+          <TextBlock DockPanel.Dock="Top" Text="起きたこと" FontWeight="SemiBold" Margin="2,0,0,3" />
+          <Border BorderBrush="{StaticResource Line}" BorderThickness="1">
+            <ListBox x:Name="EventList" BorderThickness="0" FontFamily="Consolas, Yu Gothic UI" FontSize="12">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock>
+                    <Run Text="{Binding Time, StringFormat=HH:mm:ss.fff, Mode=OneWay}" Foreground="{StaticResource Muted}" />
+                    <Run Text="  " />
+                    <Run Text="{Binding Phone, Mode=OneWay}" FontWeight="SemiBold" />
+                    <Run Text="  " />
+                    <Run Text="{Binding Text, Mode=OneWay}" />
+                  </TextBlock>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+        </DockPanel>
+        <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE" />
+        <DockPanel Grid.Column="2">
+          <TextBlock DockPanel.Dock="Top" Text="SIP のやり取り" FontWeight="SemiBold" Margin="2,0,0,3" />
+          <Border BorderBrush="{StaticResource Line}" BorderThickness="1">
+            <ListBox x:Name="TraceList" BorderThickness="0" FontFamily="Consolas, Yu Gothic UI" FontSize="12" SelectionChanged="OnTraceSelected" />
+          </Border>
+        </DockPanel>
+        <GridSplitter Grid.Column="3" Width="6" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE" />
+        <DockPanel Grid.Column="4">
+          <TextBlock DockPanel.Dock="Top" Text="選んだ SIP のメッセージ" FontWeight="SemiBold" Margin="2,0,0,3" />
+          <Border BorderBrush="{StaticResource Line}" BorderThickness="1">
+            <TextBox x:Name="TraceText" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" BorderThickness="0" />
+          </Border>
+        </DockPanel>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</Window>

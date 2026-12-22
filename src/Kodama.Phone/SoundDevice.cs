@@ -1,0 +1,174 @@
+using System.Runtime.InteropServices;
+using Kodama.Core.Audio;
+using NAudio;
+using NAudio.Wave;
+
+namespace Kodama.Phone;
+
+/// <summary>
+/// マイクとスピーカー（Windows の音声機器）を、通話の音の出入り口にする。
+/// マイクの音は MicBuffer にためておき、通話が読みに来たら渡す。受けた音は、スピーカーの待ち行列に足す。
+/// どちらも、たまりすぎたら古いほうを捨てる（遅れが積み重ならないように）。
+/// 通話がしばらく読みに来なかったとき（保留中など）にたまった音は、MicBuffer が捨てる（解除した直後に、保留中に話した声が相手へ届かないように）。
+/// </summary>
+public sealed class SoundDevice : IAudioPort, IDisposable
+{
+    /// <summary>既定の機器（Windows の「既定のデバイス」）を表す番号。</summary>
+    public const int DefaultDevice = -1;
+
+    private static readonly WaveFormat Format = new(Tones.SampleRate, 16, 1);
+
+    /// <summary>スピーカーの待ち行列の上限。越えたら捨てて、遅れを詰める。</summary>
+    private static readonly TimeSpan MaxSpeakerDelay = TimeSpan.FromMilliseconds(300);
+
+    private readonly WaveInEvent _mic;
+    private readonly WaveOutEvent _speaker;
+    private readonly BufferedWaveProvider _speakerQueue;
+    private readonly MicBuffer _micBuffer = new();
+    private readonly object _lock = new();
+    private double _micLevelDb = -100;
+    private double _speakerLevelDb = -100;
+    private int _disposed;
+
+    public SoundDevice(int micDevice, int speakerDevice)
+    {
+        _speakerQueue = new BufferedWaveProvider(Format)
+        {
+            BufferDuration = TimeSpan.FromSeconds(1),
+            DiscardOnBufferOverflow = true,
+        };
+        _speaker = new WaveOutEvent { DeviceNumber = speakerDevice, DesiredLatency = 120, NumberOfBuffers = 3 };
+        _mic = new WaveInEvent { DeviceNumber = micDevice, WaveFormat = Format, BufferMilliseconds = 20, NumberOfBuffers = 4 };
+        try
+        {
+            _speaker.Init(_speakerQueue);
+            _speaker.Play();
+            _mic.DataAvailable += OnMic;
+            _mic.StartRecording();
+        }
+        catch
+        {
+            _mic.Dispose();
+            _speaker.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>今のマイクの音の大きさ（dBFS。0 が最大。-100 は無音）。</summary>
+    public double MicLevelDb
+    {
+        get { lock (_lock) { return _micLevelDb; } }
+    }
+
+    /// <summary>今スピーカーに出している音の大きさ（dBFS）。</summary>
+    public double SpeakerLevelDb
+    {
+        get { lock (_lock) { return _speakerLevelDb; } }
+    }
+
+    /// <summary>マイクの一覧（番号と名前）。先頭は既定の機器。</summary>
+    public static IReadOnlyList<(int Number, string Name)> Microphones()
+    {
+        var list = new List<(int, string)> { (DefaultDevice, "既定のマイク") };
+        for (var i = 0; i < WaveInEvent.DeviceCount; i++)
+        {
+            list.Add((i, WaveInEvent.GetCapabilities(i).ProductName));
+        }
+        return list;
+    }
+
+    /// <summary>スピーカーの一覧（番号と名前）。先頭は既定の機器。</summary>
+    public static IReadOnlyList<(int Number, string Name)> Speakers()
+    {
+        var list = new List<(int, string)> { (DefaultDevice, "既定のスピーカー") };
+        // NAudio の .NET Standard 版には WaveOut が無いので、winmm の関数で数えて名前を引く。
+        var count = WaveInterop.waveOutGetNumDevs();
+        for (var i = 0; i < count; i++)
+        {
+            var caps = new WaveOutCapabilities();
+            MmException.Try(WaveInterop.waveOutGetDevCaps((IntPtr)i, out caps, Marshal.SizeOf(caps)), "waveOutGetDevCaps");
+            list.Add((i, caps.ProductName));
+        }
+        return list;
+    }
+
+    private void OnMic(object? sender, WaveInEventArgs e)
+    {
+        var sum = _micBuffer.Write(e.Buffer, e.BytesRecorded);
+        lock (_lock)
+        {
+            _micLevelDb = Db(sum, e.BytesRecorded / 2);
+        }
+    }
+
+    public bool ReadFrame(short[] frame) => _micBuffer.ReadFrame(frame);
+
+    /// <summary>ためているマイクの音を捨てる（マイクを別の通話へつなぎ替えるときなど）。</summary>
+    public void DiscardMic() => _micBuffer.Clear();
+
+    public void Play(short[] samples)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+        var bytes = new byte[samples.Length * 2];
+        double sum = 0;
+        for (var i = 0; i < samples.Length; i++)
+        {
+            bytes[2 * i] = (byte)samples[i];
+            bytes[2 * i + 1] = (byte)(samples[i] >> 8);
+            sum += (double)samples[i] * samples[i];
+        }
+        lock (_lock)
+        {
+            _speakerLevelDb = Db(sum, samples.Length);
+        }
+        if (_speakerQueue.BufferedDuration > MaxSpeakerDelay)
+        {
+            _speakerQueue.ClearBuffer();
+        }
+        _speakerQueue.AddSamples(bytes, 0, bytes.Length);
+    }
+
+    private static double Db(double sumOfSquares, int count)
+    {
+        if (count == 0)
+        {
+            return -100;
+        }
+        var rms = Math.Sqrt(sumOfSquares / count);
+        return rms < 1 ? -100 : Math.Max(-100, 20 * Math.Log10(rms / short.MaxValue));
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+        _mic.DataAvailable -= OnMic;
+        try
+        {
+            _mic.StopRecording();
+        }
+        catch (Exception)
+        {
+        }
+        _mic.Dispose();
+        _speaker.Stop();
+        _speaker.Dispose();
+    }
+}
+
+/// <summary>何も送らず、受けた音も捨てる出入り口。マイクとスピーカーを使う通話のほかの通話に付ける（識別トーンを送らないように）。</summary>
+public sealed class SilentPort : IAudioPort
+{
+    public static readonly SilentPort Instance = new();
+
+    private SilentPort() { }
+
+    public bool ReadFrame(short[] frame) => false;
+
+    public void Play(short[] samples) { }
+}

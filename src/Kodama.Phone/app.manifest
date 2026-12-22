@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Tsuzuri（同じ持ち主のアプリ）の app.manifest と同じもの（2026-12-21）。
+  ARM の Windows（Windows 11）では、.NET Framework の AnyCPU の exe は、何もしなければ x64 のエミュレーションで動く。
+  supportedArchitectures に arm64 を書くと、ARM の Windows では ARM64 のまま動く（x64 の Windows では今までどおり x64）。
+  ターミナル（ConPTY の OpenConsole.exe と、その中の PowerShell・ssh・claude）もエミュレーションを通らずに動く。
+  ほかは、マニフェストを書かなかったときに .NET Framework が付けるもの（asInvoker）と同じにする。
+-->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="1.0.0.0" name="KodamaPhone.app" />
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <supportedArchitectures xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">amd64 arm64</supportedArchitectures>
+    </windowsSettings>
+  </application>
+</assembly>

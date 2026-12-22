@@ -3,6 +3,7 @@
     <Project Path="src/Kodama.Cli/Kodama.Cli.csproj" />
     <Project Path="src/Kodama.Core/Kodama.Core.csproj" />
     <Project Path="src/Kodama.Mcp/Kodama.Mcp.csproj" />
+    <Project Path="src/Kodama.Phone/Kodama.Phone.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Kodama.Tests/Kodama.Tests.csproj" />

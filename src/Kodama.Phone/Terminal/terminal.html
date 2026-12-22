@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Kodama ターミナル</title>
+<!--
+  KodamaPhone のターミナルのタブ（2026-12-21）。Tsuzuri（同じ持ち主のアプリ。MIT）の Terminal/terminal.html を写したもの。
+  中のコメントは Tsuzuri のまま（「エディタ」は KodamaPhone の Terminal/TerminalView.cs のこと。claude 向けの工夫は、PowerShell でも害が無いので残す）。
+  WebView2 の中で xterm.js を動かし、PowerShell とは TerminalView が ConPTY でつなぐ。
+  ・KodamaPhone から: 出力（文字列）を postMessage で受け取り、そのまま xterm に書く
+  ・KodamaPhone へ: 打った文字 {type:"input"}、大きさ {type:"resize"}、用意ができた {type:"ready"}、
+    タイトル {type:"title"}、押したリンク {type:"link"}、描き終えた字の数 {type:"ack"} を送る
+-->
+<link rel="stylesheet" href="xterm.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #101827; overflow: hidden; }
+  #terminal { position: absolute; inset: 10px 6px 8px 12px; }
+  .xterm .xterm-viewport { background-color: #101827 !important; }
+
+  /* 日本語の変換中の文字（2026-10-26）。カーソルを隠しているプログラム（Claude Code）では、本物のカーソルが入力欄と別の所にあり、
+     変換中の文字と候補の窓が見当違いの所に出た。そのときは欄の下端（Claude Code の入力欄がある辺り）に固定して出す。 */
+  /* 打った文字と同じ升目に字が来るよう、枠と余白で字をずらさない。枠は外側に描く線（outline）にする（2026-10-28。
+     前は枠と余白の分、確定した字より右下にずれた。カーソルの位置に出すとき・入力欄の行に出すとき、どちらも）。 */
+  .xterm .composition-view { background: #20283A !important; color: #DDDFE4 !important; padding: 0; border: 0; outline: 1px solid #4A7CE8; }
+  #terminal.ime-docked .xterm .composition-view { position: fixed !important; left: 14px !important; top: auto !important; bottom: 12px !important; z-index: 10; }
+  #terminal.ime-docked .xterm .xterm-helper-textarea { position: fixed !important; left: 14px !important; top: auto !important; bottom: 12px !important; }
+  /* 入力欄の行が見つかったときは、その行の文字の後ろに出す（2026-10-28）。 */
+  #terminal.ime-anchored .xterm .composition-view,
+  #terminal.ime-anchored .xterm .xterm-helper-textarea { left: var(--ime-left) !important; top: var(--ime-top) !important; bottom: auto !important; }
+</style>
+</head>
+<body>
+<div id="terminal"></div>
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+<script src="addon-unicode11.js"></script>
+<script src="addon-webgl.js"></script>
+<script>
+  const host = window.chrome && window.chrome.webview;
+  const send = (message) => { if (host) host.postMessage(message); };
+
+  const term = new Terminal({
+    fontFamily: "'Cascadia Mono', Consolas, 'BIZ UDGothic', 'MS Gothic', monospace",
+    fontSize: 15,             // 2026-10-28。13 では見づらかった
+    lineHeight: 1.15,
+    cursorBlink: true,
+    cursorStyle: 'bar',          // 1文字分の箱ではなく、エディタと同じ縦棒（2026-10-25）
+    cursorWidth: 2,
+    cursorInactiveStyle: 'none',   // キーボードが無いときは出さない（2026-11-08。打つ先がエディタか端末かを見分けられるように）
+    allowProposedApi: true,   // 文字の幅の表（Unicode 11）を使うのに要る
+    scrollback: 10000,   // 2026-11-08。5000 から増やした（共通ターミナルの長いログを Claude に全部渡せるように）
+    // 端末の中のリンク（OSC 8。Claude Code が出す）は、ページでは開かず、エディタに頼んでいつものブラウザで開く（2026-10-27）。
+    // 既定は window.open で、この欄の中で開こうとする。エディタは http・https だけを開く。
+    linkHandler: {
+      activate: (event, text) => send({ type: 'link', url: text }),
+      allowNonHttpProtocols: false
+    },
+    theme: {
+      background: '#101827',
+      foreground: '#DDDFE4',
+      cursor: '#DDDFE4',
+      cursorAccent: '#101827',
+      selectionBackground: '#26457A',
+      // スクロールバーのつまみ（2026-12-18。xterm.js 6 から、スクロールバーは VS Code と同じ自前の部品になり、ページの CSS（::-webkit-scrollbar）では色を変えられない）
+      scrollbarSliderBackground: '#3A4255',
+      scrollbarSliderHoverBackground: '#4E576B',
+      scrollbarSliderActiveBackground: '#4E576B',
+      black: '#101827',  red: '#D24B4E',  green: '#3DB887',  yellow: '#F5AB00',
+      blue: '#4A7CE8',   magenta: '#B07CE8', cyan: '#3FB5C9', white: '#DDDFE4',
+      brightBlack: '#525863', brightRed: '#E06C6E', brightGreen: '#5FD3A0', brightYellow: '#FFC94D',
+      brightBlue: '#5D89EA',  brightMagenta: '#C79AF0', brightCyan: '#6CCFE0', brightWhite: '#FFFFFF'
+    }
+  });
+
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new Unicode11Addon.Unicode11Addon());
+  term.unicode.activeVersion = '11';   // 日本語・絵文字の幅を ConPTY と揃える
+
+  term.open(document.getElementById('terminal'));
+
+  // 描くのは WebGL（2026-10-28。VS Code の端末と同じ）。既定の DOM の描き方は、Claude Code が打つたびに入力欄を描き直すと、
+  // 行の要素の作り直しでちらついた。WebGL を使えない・途中で失った（GPU のリセットなど）ときは、DOM の描き方に戻る。
+  // 途中で失ったら、少し置いて WebGL を作り直す（2026-12-08 のレビュー。前は DOM に落ちたまま戻らず、スリープ・リモートデスクトップのあと、
+  // 入力欄のちらつきが黙って戻った）。続けて失うときのために、作り直すのは 5 回まで。見えるようになったときにも、DOM のままなら1回試す。
+  let webglOn = false;
+  let webglTries = 0;
+  let webgl = null;
+  // 字の絵の置き場（テクスチャアトラス）は、日本語のように字の種類が多いと、ページが増えては古いページがまとめ直される。
+  // まとめ直しのあと、字が空白で描かれた（2026-12-01。利用者の不具合: 入力欄の「って表示するようにして」の「っ」「表」「す」「し」が抜けて見えた。
+  // 抜けた所は空白で、字の幅は残っていた）。2026-12-11（利用者の不具合: 入力欄に 3〜4 行打つと、打った字が見えなくなった。
+  // Backspace は効くので、字は入っていて見えないだけ）。前の直しは、まとめ直したら置き場を空にする（clearTextureAtlas）だったが、
+  // 空にしてもページの数は減らず（まとめたページは使われないまま数に残る）、長い会話ではページの上限に近づいて、新しい字を置く所が無くなる。
+  // いまは、ページが 4 つになった・まとめ直しが起きたら、少し置いて WebGL の描き方ごと作り直す（置き場が新しくなり、画面の字だけを描き直す）。
+  // 作り直しで画面の字を描くだけでまたページが増える（画面の字の種類がとても多い）ときに回り続けないよう、作り直しは 5 秒に 1 回まで（知らせは捨てずに、待ってから作り直す）
+  let renewTimer = null;
+  let lastRenew = 0;
+  const renewSoon = () => {
+    if (renewTimer !== null) return;
+    renewTimer = setTimeout(() => {
+      renewTimer = null;
+      const old = webgl;
+      if (!webglOn || !old) return;
+      lastRenew = Date.now();
+      webglOn = false;
+      webgl = null;
+      try { old.dispose(); } catch (e) { }
+      try { loadWebgl(); } catch (e) { }
+    }, Math.max(300, lastRenew + 5000 - Date.now()));
+  };
+  const loadWebgl = () => {
+    if (webglOn) return;
+    const addon = new WebglAddon.WebglAddon();
+    addon.onContextLoss(() => {
+      if (webgl !== addon) return;
+      webglOn = false;
+      webgl = null;
+      try { addon.dispose(); } catch (e) { }
+      if (++webglTries <= 5) setTimeout(() => { try { loadWebgl(); } catch (e) { } }, 2000);
+    });
+    let pages = 1;   // 置き場は 1 ページで始まる（そのページの知らせは、ここで受ける前に出る）
+    addon.onChangeTextureAtlas(() => { pages = 1; });   // 大きさ・色が変わって、新しい置き場に替わった
+    addon.onAddTextureAtlasCanvas(() => { if (++pages >= 4) renewSoon(); });
+    addon.onRemoveTextureAtlasCanvas(() => renewSoon());
+    term.loadAddon(addon);
+    webgl = addon;
+    webglOn = true;
+  };
+  // 本体の設定で GPU を使わないとき（softwareRendering。?gpu=0。2026-12-11。利用者の判断: 仮想マシンの仮想 GPU をやめる）は、WebGL で描かず、文字の要素（xterm.js の既定）で描く
+  if (new URLSearchParams(location.search).get('gpu') === '0') webglTries = 99;
+  else try { loadWebgl(); } catch (e) { webglTries = 99; }   // WebGL を使えない所では、試し直さない
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !webglOn && webglTries < 99) { webglTries = Math.min(webglTries, 4); try { loadWebgl(); } catch (e) { } }
+  });
+
+  // 初めの大きさ。隠れたまま読み込まれた（畳まれている・裏で用意している）ときは測れず、2 桁 1 行などになるので、合わせない（80 桁 24 行のまま。
+  // エディタの側も同じ大きさで始める。見えたときに、下の fitSoon が合わせる。2026-12-15）
+  try { const first = fit.proposeDimensions(); if (first && first.cols >= 20 && first.rows >= 4) fit.fit(); } catch (e) { }
+
+  // xterm が日本語入力を受ける見えない入力欄に、自動入力・自動修正・スペルチェックを使わない印を付ける（2026-10-25）。
+  // 入力補完が勝手に確定して、日本語の入力がおかしくなったため。
+  if (term.textarea) {
+    term.textarea.setAttribute('autocomplete', 'off');
+    term.textarea.setAttribute('autocorrect', 'off');
+    term.textarea.setAttribute('autocapitalize', 'off');
+    term.textarea.setAttribute('aria-autocomplete', 'none');
+    term.textarea.spellcheck = false;
+  }
+
+  // 選んでいるときの Ctrl+C はコピー（選んでいなければ claude への Ctrl+C）。
+  // Ctrl+V・Shift+Insert は xterm に渡さず、ブラウザの貼り付けに回す（2026-10-25）。渡すと xterm は Ctrl+V を制御文字として claude に送り、
+  // 貼り付けが起きなかった。ブラウザが貼り付けると、xterm がそれを受けて貼り付けとして渡す。
+  // Ctrl+Shift+C は、いつもコピー（Windows Terminal と同じ。選んでいなければ何もしない。2026-12-08 のレビュー: 前は ^C として渡り、claude に中断が飛んだ）。
+  // CapsLock が入っていても見分けられるよう、キーは小文字にして比べる。
+  // Shift+Enter は改行（2026-12-08。利用者の希望。AI の会話の端末だけ。エディタが options で知らせる）。Enter は今までどおり送信。
+  // claude には Alt+Enter と同じ ESC + CR を送る（Claude Code はこれを入力欄の中の改行として受ける。VS Code の端末の設定と同じ送り方）。
+  // 共通ターミナル（PowerShell・機器）では意味が無いので変えない。日本語の変換を確定する Enter（isComposing）は、そのまま通す。
+  let shiftEnterNewline = false;
+  term.attachCustomKeyEventHandler((e) => {
+    const key = (e.key || '').toLowerCase();
+    if (shiftEnterNewline && key === 'enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+      if (e.type === 'keydown') send({ type: 'input', data: '\x1b\r' });
+      return false;
+    }
+    if (e.ctrlKey && !e.altKey && key === 'c' && (e.shiftKey || term.hasSelection())) {
+      if (e.type === 'keydown' && term.hasSelection()) {
+        navigator.clipboard.writeText(term.getSelection());
+        term.clearSelection();
+      }
+      return false;
+    }
+    if (e.ctrlKey && !e.altKey && (e.key === 'v' || e.key === 'V')) return false;
+    if (e.shiftKey && e.key === 'Insert') return false;
+    return true;
+  });
+
+  // クリップボードが画像だけ（文字が無い）なら、貼り付けの代わりに Alt+V（ESC v）を送る（2026-10-25）。
+  // Claude Code は Alt+V を受けると、自分でクリップボードの画像を読んで付ける。Ctrl+V でも画像を渡せるようにするため。
+  // xterm の貼り付けより先に受けたいので、外側の要素で、捕まえる段階（capture）で受ける。
+  document.getElementById('terminal').addEventListener('paste', (e) => {
+    const data = e.clipboardData;
+    if (!data) return;
+
+    const types = Array.from(data.types || []);
+    const hasText = types.includes('text/plain') && data.getData('text/plain').length > 0;
+    const hasImage = Array.from(data.items || []).some((item) => item.kind === 'file' && item.type.startsWith('image/'));
+    if (hasText || !hasImage) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    send({ type: 'input', data: '\x1bv' });
+  }, true);
+
+  // 右クリックは Windows Terminal と同じ: 選んでいればコピー、選んでいなければ貼り付け。
+  document.getElementById('terminal').addEventListener('contextmenu', async (e) => {
+    e.preventDefault();
+    try {
+      if (term.hasSelection()) {
+        await navigator.clipboard.writeText(term.getSelection());
+        term.clearSelection();
+      } else {
+        const text = await navigator.clipboard.readText();
+        if (text) term.paste(text);
+        else send({ type: 'input', data: '\x1bv' });   // 文字が無ければ画像として Alt+V（上の Ctrl+V と同じ）
+      }
+    } catch (error) { }
+    term.focus();
+  });
+
+  // 変換を始めたとき、カーソルが隠されていれば（Claude Code が動いている）、変換中の文字を欄の下端に固定する（上の CSS）。
+  // カーソルが見えていれば（ただの PowerShell）、今までどおりカーソルの位置に出す。
+  // カーソルを隠しているかは公開の API に無いので、中の値を見る（読めなければ固定しない）。
+  const container = document.getElementById('terminal');
+  const cursorHidden = () => { try { return !!term._core.coreService.isCursorHidden; } catch (e) { return false; } };
+  // Claude Code の入力欄の行（「> 」で始まる行。枠の「│」があってもよい）を、画面の下から探す（2026-10-28）。
+  // 見つかれば、打った文字の後ろ（薄く出ている例文は数えない）の位置を返す。見つからなければ null（欄の下端に出す）。
+  // 前は下端に固定するだけで、入力欄の下に出る行（ヒントなど）の分や、文字の大きさによって入力欄から外れて見えた。
+  // 2026-11-05、ときどき見当違いの所に出たので、次を足した:
+  // ・上へ巻き戻して読んでいるときは、先に一番下へ戻す（前は見えている行の中から探し、昔の出力の「> 」に付いた）
+  // ・選ぶ一覧（「❯ 1. Yes」）は入力欄と見なさない（前はその行に付いた）
+  // ・入力が何行かにわたるときは、最後の行の後ろに出す（前は1行目の後ろに出た）
+  const isPromptLine = (text) => /^\s*│?\s*[>❯›]\s/.test(text) && !/^\s*│?\s*[>❯›]\s+\d+\.\s/.test(text);
+  const isMenuLine = (text) => /^\s*│?\s*[>❯›]\s+\d+\.\s/.test(text);
+  const isRuleLine = (text) => /^\s*[╭╰├─━]{3,}/.test(text);
+
+  // その行の、打った文字の終わりの桁。from より前（「> 」など）は数えない。
+  const inputEnd = (line, from) => {
+    let end = from;
+    for (let x = from; x < term.cols; x++) {
+      const cell = line.getCell(x);
+      if (!cell) break;
+      const chars = cell.getChars();
+      if (chars && chars.trim() && chars !== '│' && !cell.isDim()) end = x + Math.max(1, cell.getWidth());
+    }
+    return end;
+  };
+
+  const imeAnchor = () => {
+    try {
+      const buffer = term.buffer.active;
+      if (buffer.viewportY !== buffer.baseY) term.scrollToBottom();
+
+      const screen = term.element.querySelector('.xterm-screen');
+      if (!screen) return null;
+      const rect = screen.getBoundingClientRect();
+      const cellWidth = rect.width / term.cols, cellHeight = rect.height / term.rows;
+      const textOf = (row) => { const line = buffer.getLine(buffer.baseY + row); return line ? line.translateToString(true) : ''; };
+
+      for (let row = term.rows - 1; row >= 0; row--) {
+        const text = textOf(row);
+        if (isMenuLine(text)) return null;
+        if (!isPromptLine(text)) continue;
+
+        // 入力の続きの行（枠の線か空の行の手前まで）があれば、その最後の行にする。
+        let last = row;
+        while (last + 1 < term.rows) {
+          const next = textOf(last + 1);
+          if (!next.trim() || isRuleLine(next) || isPromptLine(next)) break;
+          last++;
+        }
+
+        const line = buffer.getLine(buffer.baseY + last);
+        const from = last === row ? /^(\s*│?\s*)[>❯›]\s/.exec(text)[0].length : 0;
+        const end = inputEnd(line, from);
+        return { left: rect.left + Math.min(end, term.cols - 2) * cellWidth, top: rect.top + last * cellHeight };
+      }
+    } catch (e) { }
+    return null;
+  };
+
+  // 変換中の文字と候補の窓の置き場所を決める。変換を始めたときに加え、文字が変わるたびにも決め直す（2026-11-05）。
+  // 変換の途中で Claude Code が画面を描き直すと、入力欄が動いても前の位置に残っていた。
+  const placeIme = () => {
+    const hidden = cursorHidden();
+    const anchor = hidden ? imeAnchor() : null;
+    if (anchor) {
+      container.style.setProperty('--ime-left', anchor.left + 'px');
+      container.style.setProperty('--ime-top', anchor.top + 'px');
+    }
+    container.classList.toggle('ime-docked', hidden);
+    container.classList.toggle('ime-anchored', !!anchor);
+  };
+
+  if (term.textarea) {
+    term.textarea.addEventListener('compositionstart', placeIme);
+    term.textarea.addEventListener('compositionupdate', placeIme);
+    term.textarea.addEventListener('compositionend', (e) => {
+      committed = { text: e.data || '', at: performance.now(), sent: false };
+      setTimeout(() => container.classList.remove('ime-docked', 'ime-anchored'), 0);
+    });
+    // 確定のあとに日本語の入力を通さないキーを押したら、覚えを消す（2026-12-18 のレビュー: 確定した a のすぐあとに直接 a を打つと、2 つめを捨てていた）。
+    // 2 重に届くのは、確定してすぐ次を変換で打ったとき（キーは日本語の入力を通る: keyCode 229）なので、それは今までどおり捨てる
+    term.textarea.addEventListener('keydown', (e) => {
+      if (!e.isComposing && e.keyCode !== 229) committed = null;
+    }, true);
+  }
+
+  // 日本語の確定を、1回の確定につき1回だけ送る（2026-10-28）。変換の候補の窓から確定してすぐ次を打つと、xterm.js が
+  // 同じ確定の文字を2回送ることがあり、2重に入った。確定（compositionend）のあと1秒以内に同じ文字がもう一度来たら捨てる。
+  // 同じ文字を続けて確定したとき（「、、」など）は、確定ごとに覚え直すので捨てない。
+  // 確定のあとに別の字（Backspace・矢印なども）が来たら、覚えを消す（2026-12-18。前は 1 秒の間ずっと覚えていて、
+  // 「確定した a → b → 直接打った a」の 2 つめの a や、「確定 → Backspace → 同じ字」を捨てていた）。
+  let committed = null;
+  term.onData((data) => {
+    if (committed && committed.text && data === committed.text && performance.now() - committed.at < 1000) {
+      if (committed.sent) return;
+      committed.sent = true;
+    } else committed = null;
+    send({ type: 'input', data: data });
+  });
+  term.onResize((size) => send({ type: 'resize', cols: size.cols, rows: size.rows }));
+  term.onTitleChange((title) => send({ type: 'title', title: title }));   // 端末のタイトル。AI の欄のタブのツールチップに出す
+
+  // 欄の幅が変わったら、桁数と行数を合わせ直す。
+  // 大きさを合わせる（2026-12-15。利用者の希望: VS Code の端末と同じ安定感に）。
+  // ・隠れている間（ページが見えていない）と、小さすぎる大きさ（畳まれている間に測ると 2 桁 1 行などになる）では合わせない。
+  //   合わせると、中の Claude Code がその狭い幅で画面を描き直し、描き直しの残骸がさかのぼった所にたまる。見えたときに合わせ直す。
+  //   小さすぎるかの数は Views/TerminalView.cs の MinColumns・MinRows と同じ
+  // ・桁の数が変わるときは、0.1 秒落ち着くのを待ってから合わせる（ウィンドウの端を引っぱっている間の途中の幅を、いちいち中のプログラムに伝えない。
+  //   伝えるたびに画面を描き直すので、残骸がたまる）。行の数だけが変わるときは、すぐ合わせる（軽い）
+  const MIN_COLS = 20, MIN_ROWS = 4;
+  const proposed = () => {
+    try {
+      if (document.visibilityState === 'hidden') return null;
+      const size = fit.proposeDimensions();
+      if (!size || !isFinite(size.cols) || !isFinite(size.rows) || size.cols < MIN_COLS || size.rows < MIN_ROWS) return null;
+      return size;
+    } catch (e) { return null; }
+  };
+  let fitTimer = null;
+  const fitNow = () => {
+    fitTimer = null;
+    const size = proposed();
+    if (!size || (size.cols === term.cols && size.rows === term.rows)) return;
+    try { fit.fit(); } catch (e) { }
+  };
+  const fitSoon = () => {
+    const size = proposed();
+    if (!size) return;
+    if (size.cols === term.cols) {
+      if (fitTimer === null) fitNow();   // 桁の変更を待っている最中なら、それと一緒に合わせる
+      return;
+    }
+    if (fitTimer !== null) clearTimeout(fitTimer);
+    fitTimer = setTimeout(fitNow, 100);
+  };
+  new ResizeObserver(fitSoon).observe(document.getElementById('terminal'));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') fitSoon(); });
+
+  const ACK_SIZE = 5000;
+  let ackPending = 0;
+  let ackTimer = null;
+  const sendAck = () => {
+    if (ackTimer !== null) { clearTimeout(ackTimer); ackTimer = null; }
+    if (ackPending <= 0) return;
+    send({ type: 'ack', chars: ackPending });
+    ackPending = 0;
+  };
+  if (host) {
+    host.addEventListener('message', (e) => {
+      if (typeof e.data === 'string') {
+        // 描き終えた字の数を知らせる（2026-12-15。流れの制御。エディタ（Views/TerminalView.cs・TerminalFlow.cs）は、描き終えていない分が多い間は次を渡さない）。
+        // 5,000 字ごとにまとめて知らせ、端数は少し待ってから知らせる（数を合わせておく）
+        const count = e.data.length;
+        term.write(e.data, () => {
+          ackPending += count;
+          if (ackPending >= ACK_SIZE) sendAck();
+          else if (ackTimer === null) ackTimer = setTimeout(sendAck, 50);
+        });
+      }
+      else if (e.data && e.data.type === 'focus') term.focus();
+      else if (e.data && e.data.type === 'options') {
+        shiftEnterNewline = !!e.data.shiftEnterNewline;
+        // 相手が ConPTY だと xterm.js に伝える（2026-12-15。VS Code の端末と同じ）。行が増えたときに、さかのぼった行を引き戻さなくなる
+        // （ConPTY が自分で画面を描き直すので、引き戻すと同じ行が 2 度出る）。古い ConPTY では、幅を変えたときの折り返しの直しもやめる
+        if (e.data.windowsPty) { try { term.options.windowsPty = e.data.windowsPty; } catch (error) { } }
+      }
+    });
+  }
+
+  // 端末を押したのにキーボードが来ていなければ、エディタに渡し直してもらう（2026-11-08）。
+  // 窓が前に出た瞬間に WPF が前のフォーカス（本文）へキーボードを戻し、押した端末ではなく本文に文字が入ることがあった。
+  // 押して離した少しあとに確かめ、来ていないときだけ頼む（ふだんは何もしない。範囲を選ぶドラッグも邪魔しない）。
+  document.getElementById('terminal').addEventListener('mouseup', () => {
+    setTimeout(() => {
+      if (!document.hasFocus() || document.activeElement !== term.textarea) send({ type: 'refocus' });
+    }, 100);
+  });
+
+  // 画面の中身（2026-11-08。SPEC 19章）。エディタが ExecuteScriptAsync で呼び、共通ターミナルを Claude に渡す。
+  // count 行（折り返した行はつないで1行に数える）をカーソルの行まで返す。count が 0 以下なら、覚えている全部。
+  // あわせて、選んでいる文字と、中のプログラムが貼り付けの印（bracketed paste）を受け付けると言っているか。
+  // mark が true なら、読んだあと、カーソルの行に印を付ける（これから行を送る所。2026-12-08）。次に読んだとき、カーソルが印より何行下にあるかを moved で返す
+  // （送る前の古いプロンプトを、送ったあとのプロンプトと取り違えないため。印は xterm の marker なので、行が上へ流れても付いていく。印が無い・消えたら -1）。
+  let sentMark = null;
+  window.tsuzuriMark = () => {
+    if (sentMark) sentMark.dispose();
+    sentMark = term.registerMarker(0) || null;
+    return true;
+  };
+  window.tsuzuriScreen = (count, mark) => {
+    const buffer = term.buffer.active;
+    const last = count > 0 ? buffer.baseY + buffer.cursorY : buffer.length - 1;
+    let lines = [];
+    if (count > 0) {
+      // 要る行数だけ、終わりから上へ読む（2026-12-08 のレビュー。前は毎回、覚えている全部（1 万行まで）を頭から文字にしてから終わりを切り出していた。
+      // カードの文字を1秒ごとに会話の数だけ読むので、何もしていなくても重かった）。折り返した行は、上の行につないで1行に数える。終わりの空の行は数えない。
+      let tail = '';
+      for (let y = last; y >= 0 && lines.length < count; y--) {
+        const line = buffer.getLine(y);
+        if (!line) continue;
+        const text = line.translateToString(true) + tail;
+        if (line.isWrapped && y > 0) { tail = text; continue; }
+        tail = '';
+        if (lines.length === 0 && !text.trim()) continue;
+        lines.push(text);
+      }
+      lines.reverse();
+    } else {
+      for (let y = 0; y <= last; y++) {
+        const line = buffer.getLine(y);
+        if (!line) continue;
+        const text = line.translateToString(true);
+        if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
+        else lines.push(text);
+      }
+      while (lines.length > 0 && !lines[lines.length - 1].trim()) lines.pop();
+    }
+    // 選んでいる文字のある行の全部（折り返しはつなぐ）。値だけを選んでいても、その行が伏せる行かをエディタが見られるように（2026-12-08）
+    const selectionLines = [];
+    const range = term.hasSelection() && term.getSelectionPosition ? term.getSelectionPosition() : null;
+    if (range) {
+      let from = range.start.y, to = range.end.y;
+      while (from > 0 && buffer.getLine(from) && buffer.getLine(from).isWrapped) from--;
+      while (buffer.getLine(to + 1) && buffer.getLine(to + 1).isWrapped) to++;
+      for (let y = from; y <= to && selectionLines.length < 400; y++) {
+        const line = buffer.getLine(y);
+        if (!line) continue;
+        const text = line.translateToString(true);
+        if (line.isWrapped && selectionLines.length > 0) selectionLines[selectionLines.length - 1] += text;
+        else selectionLines.push(text);
+      }
+    }
+    // カーソルのある行そのもの（折り返しはつなぐ。空なら空のまま）。エディタが、プロンプトだけの行かを見る（2026-12-08。
+    // 上の lines は終わりの空行を落とすので、カーソルの行が空だと、その上の行を「最後の行」と取り違える）
+    let cursorRow = buffer.baseY + buffer.cursorY;
+    let cursor = '';
+    {
+      let from = cursorRow;
+      while (from > 0 && buffer.getLine(from) && buffer.getLine(from).isWrapped) from--;
+      for (let y = from; y <= cursorRow; y++) {
+        const line = buffer.getLine(y);
+        if (line) cursor += line.translateToString(true);
+      }
+    }
+    const moved = sentMark && !sentMark.isDisposed && sentMark.line >= 0 ? cursorRow - sentMark.line : -1;
+    if (mark) window.tsuzuriMark();
+    return {
+      cursor: cursor,
+      moved: moved,
+      alternate: buffer.type === 'alternate',
+      lines: count > 0 ? lines.slice(-count) : lines,
+      selection: term.hasSelection() ? term.getSelection() : '',
+      selectionLines: selectionLines,
+      bracketed: !!(term.modes && term.modes.bracketedPasteMode)
+    };
+  };
+
+  send({ type: 'ready', cols: term.cols, rows: term.rows });
+  term.focus();
+</script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 人間向けの電話の画面（WPF）。ビルドは Windows で。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>KodamaPhone</AssemblyName>
+    <RootNamespace>Kodama.Phone</RootNamespace>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- 64 ビットで動かす（.NET Framework の exe の既定は 32 ビット優先）。ターミナルの新しい ConPTY（ConPty/）は x64 と arm64 しか無い。 -->
+    <Prefer32Bit>false</Prefer32Bit>
+    <!-- ARM の Windows では ARM64 のまま動かす（app.manifest の supportedArchitectures。Tsuzuri と同じ）。 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- exe のアイコン（エクスプローラー・タスクバー・ショートカット）。元の絵は Icon/kodama.svg、作り方は Icon/mkico.py。 -->
+    <ApplicationIcon>Icon\kodama.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- 窓の左上とタスクバーのアイコン（MainWindow.xaml の Icon）。 -->
+  <ItemGroup>
+    <Resource Include="Icon\kodama.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kodama.Core\Kodama.Core.csproj" />
+  </ItemGroup>
+
+  <!-- テスト音声の音声合成（Windows の SAPI）。 -->
+  <ItemGroup>
+    <Reference Include="System.Speech" />
+  </ItemGroup>
+
+  <!-- マイクとスピーカー（Windows の waveIn・waveOut）。3.x は .NET 9 以降向けなので、.NET Framework でも使える 2.2.1。 -->
+  <ItemGroup>
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+  </ItemGroup>
+
+  <!-- ターミナルのタブ（Tsuzuri から写した Terminal/）。WebView2 の中の xterm.js で描き、PowerShell とは ConPTY でつなぐ。
+       ページからの知らせ（JSON）は JavaScriptSerializer（System.Web.Extensions）で読む。 -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" GeneratePathProperty="true" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Web" />   <!-- System.Web.Extensions が頼るもの。無いと XAML のビルド（MC1000）が止まる -->
+  </ItemGroup>
+
+  <!-- 「Asterisk の設定」のタブ: ssh で PBX の設定ファイルを読み書きする（SSH.NET。MIT）と、色分けのある編集欄（AvalonEdit。MIT）。 -->
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+  </ItemGroup>
+
+  <!-- 端末のページ（xterm.js。MIT）と、新しい ConPTY（conpty.dll と OpenConsole.exe。MIT。ConPty/README.txt）を exe の隣にコピーする。 -->
+  <ItemGroup>
+    <Content Include="Terminal\*.html;Terminal\*.js;Terminal\*.css;Terminal\LICENSE-xterm.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- AI のタブで claude に使わせる台本（MainWindow.Ai.cs が AI の作業フォルダに写す）。 -->
+    <Content Include="Ai\*.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ConPty\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- WebView2 の部品を読むローダー（WebView2Loader.dll）を、x86・x64・arm64 の 3 つとも runtimes\win-*\native に置く。
+       WebView2 は、動いているプロセスの種類に合うものをここから読む。SDK 形式の .NET Framework の exe は、NuGet の部品を win-x86 向けに選ぶので、
+       そのままでは x86 のものしか入らず、ARM64 の Windows（Parallels の VM）で 64 ビットのまま動かすと端末が出ない。
+       exe の隣に置かれる x86 のものは、違う種類を読みに行かないように消す。 -->
+  <ItemGroup>
+    <None Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x86\native\WebView2Loader.dll" Link="runtimes\win-x86\native\WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll" Link="runtimes\win-x64\native\WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-arm64\native\WebView2Loader.dll" Link="runtimes\win-arm64\native\WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <Target Name="KodamaRemoveRootWebView2Loader" AfterTargets="Build">
+    <Delete Files="$(OutDir)WebView2Loader.dll" />
+  </Target>
+
+</Project>
