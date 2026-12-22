@@ -1,0 +1,48 @@
+#!/bin/bash
+# 拠点の番号に、外からの着信を起こす（通信網 lab-net の上で実行する）。
+# 使い方: sudo call-in [宛先の番号] [発信者番号|anonymous] [呼び出す秒数] [通話の上限秒数]
+#   sudo call-in                          → 09000000001 から拠点 A（0300001111）へ、30 秒呼び出す
+#   sudo call-in 0600002222               → 拠点 B へ
+#   sudo call-in 0300001111 anonymous     → 非通知で
+#   sudo call-in 0300001111 09000000001 30 10   → 出てから 10 秒で切る（自動テスト用。既定は 300 秒）
+# 拠点で出ると「hello world」が流れ、そのあと拠点側の声が返る（エコー）。
+# 終わると結果を出す: Completed=出た / Expired=出なかった・話し中 / Failed=つながらない
+set -euo pipefail
+
+DEST=${1:-0300001111}
+CALLER=${2:-09000000001}
+RING=${3:-30}
+TALK=${4:-300}
+SPOOL=/var/spool/asterisk
+NAME="callin-$(date +%Y%m%d-%H%M%S)-$$.call"
+TMP="$SPOOL/tmp/$NAME"
+
+[[ "$DEST" =~ ^[0-9]+$ ]] || { echo "宛先は数字" >&2; exit 2; }
+[[ "$CALLER" =~ ^([0-9]+|anonymous)$ ]] || { echo "発信者番号は数字か anonymous" >&2; exit 2; }
+[[ "$RING$TALK" =~ ^[0-9]+$ ]] || { echo "秒数は数字" >&2; exit 2; }
+
+mkdir -p "$SPOOL/tmp"
+cat > "$TMP" <<EOF
+Channel: Local/${DEST}@sim-incoming/n
+CallerID: <${CALLER}>
+MaxRetries: 0
+WaitTime: ${RING}
+Context: sim-caller-side
+Extension: s
+Priority: 1
+Archive: yes
+Setvar: CALL_LIMIT=${TALK}
+EOF
+chown asterisk:asterisk "$TMP"
+mv "$TMP" "$SPOOL/outgoing/$NAME"
+echo "着信を起こした: ${CALLER} → ${DEST}（最大 ${RING} 秒呼び出す）"
+
+# 通話が終わるまで待って、結果を出す
+for _ in $(seq 1 3600); do
+  if [ -f "$SPOOL/outgoing_done/$NAME" ]; then
+    grep '^Status:' "$SPOOL/outgoing_done/$NAME"
+    exit 0
+  fi
+  sleep 1
+done
+echo "結果が出ないまま 1 時間たった" >&2; exit 1
