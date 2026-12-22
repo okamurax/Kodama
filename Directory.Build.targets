@@ -1,11 +1,18 @@
 <Project>
 
-  <!-- Polyfill の RandomPolyfill.cs は C# 13 の書き方（Lock 型の lock）を使うので、ビルドから外す。
-       Random の新しいメソッドは使っていない。 -->
-  <Target Name="KodamaRemoveCSharp13Polyfills" BeforeTargets="CoreCompile">
+  <!-- Polyfill のうち、使わない・使えないファイルをビルドから外す。
+       RandomPolyfill.cs は C# 13 の Lock 型の lock を、Polyfill_Memory_CommonPrefixLength.cs は OverloadResolutionPriority を使う
+       （後者は .NET 9 以降の SDK だけが C# 13 の機能として止める）。どちらの API も使っていない。
+       Polyfill_Task.cs の WaitAsync は、待つ相手が失敗しても成功として終わる・例外を AggregateException に包む、という食い違いがあるので、
+       src/Shared/TaskWaitAsync.cs に置き換える。 -->
+  <Target Name="KodamaRemovePolyfills" BeforeTargets="CoreCompile">
     <ItemGroup>
-      <Compile Remove="@(Compile)" Condition="'%(Filename)' == 'RandomPolyfill'" />
+      <Compile Remove="@(Compile)" Condition="'%(Filename)' == 'RandomPolyfill' or '%(Filename)' == 'Polyfill_Memory_CommonPrefixLength' or '%(Filename)' == 'Polyfill_Task'" />
     </ItemGroup>
   </Target>
+
+  <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'">
+    <Compile Include="$(MSBuildThisFileDirectory)src/Shared/TaskWaitAsync.cs" Link="Shared/TaskWaitAsync.cs" />
+  </ItemGroup>
 
 </Project>

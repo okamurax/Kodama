@@ -5,7 +5,7 @@ namespace Kodama.Tests;
 internal static class TestSetup
 {
     /// <summary>
-    /// テストは、たくさんの内線を並べて動かす。SIPSorcery は、答えを待つ間スレッドを止める所があるので、
+    /// テストは、たくさんの電話機を並べて動かす。SIPSorcery は、答えを待つ間スレッドを止める所があるので、
     /// スレッドの下限を上げておく（上げないと、スレッドが増えるのを待って、全体が秒単位で止まる）。
     /// アプリ（Kodama.Mcp・kodama）も、起動のときに同じことをしている。
     /// </summary>

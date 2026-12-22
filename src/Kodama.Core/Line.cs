@@ -7,15 +7,15 @@ using SIPSorcery.SIP.App;
 namespace Kodama.Core;
 
 /// <summary>
-/// 内線の回線 1 本（同時に 1 通話）。発信・応答・切断、保留と解除、DTMF の送り受け、転送ができる。
-/// SIP のポートは内線のものを、ほかの回線と分け合う。どのメソッドも、どのスレッドから呼んでもよい。
+/// 電話機が持つ通話の枠 1 つ（同時に 1 通話）。発信・応答・切断、保留と解除、DTMF の送り受け、転送ができる。
+/// SIP のポートは電話機のものを、ほかの通話と分け合う。どのメソッドも、どのスレッドから呼んでもよい。
 /// </summary>
 public sealed class Line
 {
-    /// <summary>この回線を持つ内線。</summary>
-    public Extension Owner { get; }
+    /// <summary>この通話を持つ電話機。</summary>
+    public Phone Owner { get; }
 
-    /// <summary>回線の番号（0 が回線 1）。</summary>
+    /// <summary>通話の番号（0 が通話 1）。</summary>
     public int Index { get; }
 
     private readonly PhoneEngine _engine;
@@ -23,9 +23,9 @@ public sealed class Line
     private readonly SIPUserAgent _ua;
     private readonly object _lock = new();
     private readonly object _dialLock = new();
-    private readonly List<(Func<ExtensionState, bool> Match, TaskCompletionSource<ExtensionState> Tcs)> _waiters = new();
+    private readonly List<(Func<CallState, bool> Match, TaskCompletionSource<CallState> Tcs)> _waiters = new();
 
-    private ExtensionState _state = ExtensionState.Idle;
+    private CallState _state = CallState.Idle;
     private SIPServerUserAgent? _pendingIncoming;
     private string? _currentCallId;
 
@@ -41,13 +41,16 @@ public sealed class Line
 
     private string? _remoteParty;
     private string? _lastEndReason;
+    private CallEndCause _lastEndCause;
+    private int _endCount;
     private DialAttempt? _dial;
     private CallAudio? _audio;
+    private IAudioPort? _audioPort;
     private Task _lastDial = Task.CompletedTask;
 
     /// <summary>つながっている状態（通話中・保留にしている・保留にされている）。</summary>
-    private static readonly ExtensionState[] Connected =
-        [ExtensionState.InCall, ExtensionState.Holding, ExtensionState.Held];
+    private static readonly CallState[] Connected =
+        [CallState.InCall, CallState.Holding, CallState.Held];
 
     /// <summary>1 回に送れる DTMF の数の上限。</summary>
     public const int MaxDtmfLength = 64;
@@ -69,7 +72,7 @@ public sealed class Line
     /// <summary>転送を頼んで、相手が通話を引き取るのを待っている（転送を頼んだ側）。</summary>
     private bool _transferPending;
 
-    /// <summary>取次ぎ転送で、いっしょに渡すもう一方の回線（転送を頼んだ側）。無ければ null。</summary>
+    /// <summary>取次ぎ転送で、いっしょに渡すもう一方の通話（転送を頼んだ側）。無ければ null。</summary>
     private Line? _transferPartner;
 
     /// <summary>転送を頼まれて、転送先へかけている（転送を頼まれた側）。元の通話の Call-ID。無ければ null。</summary>
@@ -96,18 +99,27 @@ public sealed class Line
     /// <summary>送った BYE の数（片付けるとき、切断が出ていくのを待つのに使う）。</summary>
     private int _byesSent;
 
+    /// <summary>送った CANCEL の数（片付けるとき、発信の取り消しが出ていくのを待つのに使う）。</summary>
+    private int _cancelsSent;
+
     /// <summary>片付けるとき、切断（BYE）が出ていくのを待つ長さの上限（ミリ秒）。</summary>
     private const int DisposeFlushMs = 1000;
 
-    /// <summary>内線番号。</summary>
+    /// <summary>
+    /// 片付けるとき、発信の取り消し（CANCEL）が出ていくのを待つ長さの上限（ミリ秒）。
+    /// CANCEL は相手の仮の応答（100 Trying など）を受けてからでないと送れないので、BYE より長く待つ。
+    /// </summary>
+    private const int DisposeCancelMs = 3000;
+
+    /// <summary>電話機の番号。</summary>
     public string Number => Owner.Number;
 
-    /// <summary>この内線へ直接かけるときの URI（sip:番号@アドレス:ポート）。</summary>
+    /// <summary>この電話機へ直接かけるときの URI（sip:番号@アドレス:ポート）。</summary>
     public string Uri => Owner.Uri;
 
-    private void Log(string text) => _engine.Log(Owner.Number, Index == 0 ? text : $"回線 {Index + 1}: {text}");
+    private void Log(string text) => _engine.Log(Owner.Number, Index == 0 ? text : $"通話 {Index + 1}: {text}");
 
-    /// <summary>この回線が、この Call-ID の通話を持っているか。</summary>
+    /// <summary>この通話が、この Call-ID の通話を持っているか。</summary>
     internal bool HasDialog(string? callId) => callId != null && _ua.Dialogue?.CallId == callId;
 
     /// <summary>今の（または最後の）通話の相手。まだ無ければ null。</summary>
@@ -121,6 +133,47 @@ public sealed class Line
     {
         get { lock (_lock) { return _lastEndReason; } }
     }
+
+    /// <summary>最後の通話・発信・着信が終わったわけの種類。まだ終わっていなければ None。</summary>
+    public CallEndCause LastEndCause
+    {
+        get { lock (_lock) { return _lastEndCause; } }
+    }
+
+    /// <summary>通話・発信・着信が終わった回数（終わるたびに 1 増える。終わったことを見落とさないために使う）。</summary>
+    public int EndCount
+    {
+        get { lock (_lock) { return _endCount; } }
+    }
+
+    /// <summary>
+    /// 通話の音の出入り口（マイクとスピーカーなど）。付けると、識別トーンの代わりにここから読んだ音を送り、受けた音をここへ渡す。
+    /// null なら識別トーンを送る（既定）。通話の途中でも付け替えられ、次の通話にも引き継ぐ。
+    /// </summary>
+    public IAudioPort? AudioPort
+    {
+        get { lock (_lock) { return _audioPort; } }
+        set
+        {
+            lock (_lock)
+            {
+                _audioPort = value;
+                if (_audio != null)
+                {
+                    _audio.Port = value;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// この通話で送った音の波形（直近の 10 秒ほど。画面の波形メーター用）。通話が変わっても同じものを使い続ける。
+    /// 識別トーン・保留音・音の出入り口（マイクなど）の音のうち、実際に送ったもの。何も送っていない間は 0。
+    /// </summary>
+    public WaveHistory SentWave { get; } = new();
+
+    /// <summary>この通話で受けた音の波形（RTP を復号したもの）。何も届いていない間は 0。</summary>
+    public WaveHistory ReceivedWave { get; } = new();
 
     /// <summary>今の（または最後の）通話の音声の様子。まだ通話していなければ null。</summary>
     public AudioStatus? Audio
@@ -162,7 +215,7 @@ public sealed class Line
             {
                 var heard = status?.HeardToneHz is { } h ? $"{h} Hz" : "なし";
                 throw new TimeoutException(
-                    $"内線 {Number} で {timeout.TotalSeconds:0.#} 秒待っても、" +
+                    $"電話機 {Number} で {timeout.TotalSeconds:0.#} 秒待っても、" +
                     (hz is { } w ? $"{w} Hz のトーンが聞こえなかった" : "トーンが消えなかった") +
                     $"（今聞こえているトーン: {heard}、受けた RTP: {status?.PacketsReceived ?? 0}、送った音: {status?.FramesSent ?? 0}）。");
             }
@@ -170,8 +223,8 @@ public sealed class Line
         }
     }
 
-    /// <summary>相手の内線の識別トーンが聞こえるまで待つ（相手の音が届いていることの確認）。</summary>
-    public Task<AudioStatus?> WaitToHearAsync(Extension other, TimeSpan timeout, CancellationToken cancel = default)
+    /// <summary>相手の電話機の識別トーンが聞こえるまで待つ（相手の音が届いていることの確認）。</summary>
+    public Task<AudioStatus?> WaitToHearAsync(Phone other, TimeSpan timeout, CancellationToken cancel = default)
     {
         if (other is null)
         {
@@ -180,28 +233,32 @@ public sealed class Line
         return WaitForToneAsync(other.ToneHz, timeout, cancel);
     }
 
-    /// <summary>状態が変わるたびに呼ばれる（内線・前の状態・今の状態）。</summary>
-    public event Action<Line, ExtensionState, ExtensionState>? StateChanged;
+    /// <summary>状態が変わるたびに呼ばれる（電話機・前の状態・今の状態）。</summary>
+    public event Action<Line, CallState, CallState>? StateChanged;
 
-    public ExtensionState State
+    public CallState State
     {
         get { lock (_lock) { return _state; } }
     }
 
-    internal Line(PhoneEngine engine, Extension owner, SIPTransport transport, int index)
+    internal Line(PhoneEngine engine, Phone owner, SIPTransport transport, int index)
     {
         _engine = engine;
         Owner = owner;
         Index = index;
         _transport = transport;
 
-        // 通話ごとの見張り（SIP のやり取りの記録は、内線がまとめて取る）。
+        // 通話ごとの見張り（SIP のやり取りの記録は、電話機がまとめて取る）。
         _transport.SIPRequestInTraceEvent += (_, _, req) => OnDialogRequest(req);
         _transport.SIPRequestOutTraceEvent += (_, _, req) =>
         {
             if (req.Method == SIPMethodsEnum.BYE)
             {
                 Interlocked.Increment(ref _byesSent);
+            }
+            else if (req.Method == SIPMethodsEnum.CANCEL)
+            {
+                Interlocked.Increment(ref _cancelsSent);
             }
         };
         _transport.SIPResponseInTraceEvent += (_, _, resp) => OnInviteAnswer(resp);
@@ -220,7 +277,7 @@ public sealed class Line
         _ua.ClientCallTrying += (_, _) => Log("発信: 相手が受け付けた（100 Trying）");
         _ua.ClientCallRinging += (uac, resp) =>
         {
-            if (IsCurrentDial(uac) && TryTransition(ExtensionState.RingingOut, ExtensionState.Dialing))
+            if (IsCurrentDial(uac) && TryTransition(CallState.RingingOut, CallState.Dialing))
             {
                 Log($"発信: 相手が鳴っている（{(int)resp.Status} {resp.ReasonPhrase}）");
             }
@@ -228,7 +285,7 @@ public sealed class Line
         _ua.ClientCallAnswered += (uac, _) =>
         {
             // 取り消したのと行き違いで相手が出たときは、DialCore が切る。
-            if (IsCurrentDial(uac) && TryTransition(ExtensionState.InCall, ExtensionState.Dialing, ExtensionState.RingingOut))
+            if (IsCurrentDial(uac) && TryTransition(CallState.InCall, CallState.Dialing, CallState.RingingOut))
             {
                 Log("発信: 相手が出た");
             }
@@ -238,19 +295,19 @@ public sealed class Line
             var reason = resp != null ? $"{(int)resp.Status} {resp.ReasonPhrase}" : error;
             if (IsCurrentDial(uac))
             {
-                End($"発信がつながらなかった（{reason}）", ExtensionState.Dialing, ExtensionState.RingingOut);
+                End($"発信がつながらなかった（{reason}）", CallEndCause.Failed, CallState.Dialing, CallState.RingingOut);
             }
         };
         _ua.OnCallHungup += _ =>
         {
             bool transferred;
             lock (_lock) { transferred = _transferPending; }
-            End(transferred ? TransferDone : "相手が切った", Connected);
+            End(transferred ? TransferDone : "相手が切った", transferred ? CallEndCause.Transferred : CallEndCause.Remote, Connected);
         };
         _ua.OnTransferRequested += OnTransferRequested;
         _ua.OnTransferCallDescriptorCreated += (descriptor, _) =>
         {
-            // 転送先への発信は、この内線からのものと名乗る（SIPUserAgent に任せると、名無しになる）。
+            // 転送先への発信は、この電話機からのものと名乗る（SIPUserAgent に任せると、名無しになる）。
             if (descriptor != null)
             {
                 var account = Owner.Account;
@@ -268,12 +325,12 @@ public sealed class Line
         _ua.ServerCallCancelled += (_, _) =>
         {
             lock (_lock) { _pendingIncoming = null; }
-            End("着信: 相手が出る前に切った", ExtensionState.RingingIn);
+            End("着信: 相手が出る前に切った", CallEndCause.Remote, CallState.RingingIn);
         };
     }
 
     /// <summary>
-    /// 発信する。発信先は、同じエンジンの内線番号か SIP の URI。
+    /// 発信する。発信先は、同じエンジンの電話機の番号か SIP の URI。
     /// すぐ戻る。戻り値の Task は、相手が出たら true、つながらなければ false で終わる。
     /// 発信先が分からない・待ち受け中でないときは、発信せずに例外を出す。
     /// </summary>
@@ -282,7 +339,7 @@ public sealed class Line
         ThrowIfDisposed();
         var uri = _engine.ResolveDestination(destination, Owner);
 
-        // PBX に登録している内線は、PBX のユーザーとして名乗り、認証を求められたらパスワードで答える。
+        // SIP サーバーに登録している電話機は、SIP サーバーのユーザーとして名乗り、認証を求められたらパスワードで答える。
         var account = Owner.Account;
         var attempt = new DialAttempt(new SIPCallDescriptor(
             account?.User ?? Number, account?.Password, uri, $"<{account?.Uri ?? Uri}>", $"<{uri}>", null, null, null,
@@ -294,18 +351,18 @@ public sealed class Line
         {
             lock (_lock)
             {
-                if (_state != ExtensionState.Idle)
+                if (_state != CallState.Idle)
                 {
-                    throw new InvalidOperationException($"内線 {Number} は待ち受け中ではないので発信できません（今は {_state}）。");
+                    throw new InvalidOperationException($"電話機 {Number} は待ち受け中ではないので発信できません（今は {_state}）。");
                 }
                 _remoteParty = uri;
                 _lastEndReason = null;
                 _currentCallId = null;
                 _dial = attempt;
             }
-            if (!TryTransition(ExtensionState.Dialing, ExtensionState.Idle))
+            if (!TryTransition(CallState.Dialing, CallState.Idle))
             {
-                throw new InvalidOperationException($"内線 {Number} は待ち受け中ではないので発信できません。");
+                throw new InvalidOperationException($"電話機 {Number} は待ち受け中ではないので発信できません。");
             }
             previous = _lastDial;
             result = DialCore(uri, attempt, previous);
@@ -345,15 +402,23 @@ public sealed class Line
 
             // 取り消しを頼まれたら、効くまで繰り返す。
             // SIPUserAgent.Cancel は、発信の準備が済む前に呼ぶと失敗する（例外を出す）ので、済むのを待って呼び直す。
+            // 電話機を片付けている（外す・終了する）ときも、取り消し（CANCEL）は送ってから抜ける（2026-12-21 のレビュー。
+            // 前は片付けの印を見てすぐ抜けていたので CANCEL が出ず、相手は鳴り続けた）。片付けの中では 1 回送れば足り、送れないままなら決まった長さで諦める。
+            var cancelSent = false;
+            var disposedClock = (System.Diagnostics.Stopwatch?)null;
             while (!call.IsCompleted)
             {
                 if (Volatile.Read(ref _disposed) != 0)
                 {
-                    return false;
+                    disposedClock ??= System.Diagnostics.Stopwatch.StartNew();
+                    if (cancelSent || disposedClock.ElapsedMilliseconds > DisposeCancelMs)
+                    {
+                        return false;
+                    }
                 }
                 if (!attempt.CancelRequested)
                 {
-                    await Task.WhenAny(call, attempt.Cancelled.Task).ConfigureAwait(false);
+                    await Task.WhenAny(call, attempt.Cancelled.Task, Task.Delay(100)).ConfigureAwait(false);
                     continue;
                 }
 
@@ -362,6 +427,7 @@ public sealed class Line
                 {
                     _ua.Cancel();
                     sent = true;
+                    cancelSent = true;
                 }
                 catch (Exception)
                 {
@@ -412,7 +478,7 @@ public sealed class Line
                 return;
             }
         }
-        End(reason, ExtensionState.Dialing, ExtensionState.RingingOut);
+        End(reason, CallEndCause.Failed, CallState.Dialing, CallState.RingingOut);
     }
 
     /// <summary>鳴っている着信に出る。出られる着信が無ければ例外を出す。</summary>
@@ -424,9 +490,9 @@ public sealed class Line
         lock (_lock)
         {
             uas = _pendingIncoming;
-            if (_state != ExtensionState.RingingIn || uas == null)
+            if (_state != CallState.RingingIn || uas == null)
             {
-                throw new InvalidOperationException($"内線 {Number} に、出られる着信がありません（今は {_state}）。");
+                throw new InvalidOperationException($"電話機 {Number} に、出られる着信がありません（今は {_state}）。");
             }
             _pendingIncoming = null;
             prackDone = _prackDone;
@@ -447,16 +513,16 @@ public sealed class Line
         catch (Exception ex)
         {
             audio.Stop();
-            End($"着信に出られなかった（{ex.Message}）", ExtensionState.RingingIn);
+            End($"着信に出られなかった（{ex.Message}）", CallEndCause.Failed, CallState.RingingIn);
             return;
         }
 
         if (!ok)
         {
             audio.Stop();
-            End("着信に出られなかった", ExtensionState.RingingIn);
+            End("着信に出られなかった", CallEndCause.Failed, CallState.RingingIn);
         }
-        else if (TryTransition(ExtensionState.InCall, ExtensionState.RingingIn))
+        else if (TryTransition(CallState.InCall, CallState.RingingIn))
         {
             Log("着信に出た");
         }
@@ -534,7 +600,7 @@ public sealed class Line
         // 状態を変えられた呼び出しだけが SIP を送るので、同時に呼ばれても 1 回だけ切る。
         bool transferring;
         lock (_lock) { transferring = _transferFromCallId != null; }
-        if (End("自分で切った", Connected))
+        if (End("自分で切った", CallEndCause.Local, Connected))
         {
             if (transferring)
             {
@@ -548,7 +614,7 @@ public sealed class Line
                 _ua.Hangup();
             }
         }
-        else if (!CancelDial() && End("着信を断った", ExtensionState.RingingIn))
+        else if (!CancelDial() && End("着信を断った", CallEndCause.Local, CallState.RingingIn))
         {
             SIPServerUserAgent? uas;
             lock (_lock)
@@ -566,13 +632,13 @@ public sealed class Line
         DialAttempt? attempt;
         lock (_lock)
         {
-            if (_state is not (ExtensionState.Dialing or ExtensionState.RingingOut))
+            if (_state is not (CallState.Dialing or CallState.RingingOut))
             {
                 return false;
             }
             attempt = _dial;
         }
-        if (!End("発信を取り消した", ExtensionState.Dialing, ExtensionState.RingingOut))
+        if (!End("発信を取り消した", CallEndCause.Local, CallState.Dialing, CallState.RingingOut))
         {
             return false;
         }
@@ -614,7 +680,7 @@ public sealed class Line
                 if (Array.IndexOf(Connected, _state) < 0)
                 {
                     throw new InvalidOperationException(
-                        $"内線 {Number} は通話中ではないので、" + (hold ? "保留にできません" : "保留を解けません") + $"（今は {_state}）。");
+                        $"電話機 {Number} は通話中ではないので、" + (hold ? "保留にできません" : "保留を解けません") + $"（今は {_state}）。");
                 }
                 if (_localHold == hold)
                 {
@@ -783,7 +849,7 @@ public sealed class Line
     {
         lock (_holdLock)
         {
-            ExtensionState target;
+            CallState target;
             CallAudio? audio;
             lock (_lock)
             {
@@ -793,9 +859,9 @@ public sealed class Line
                 }
                 if (local is { } l) { _localHold = l; }
                 if (remote is { } r) { _remoteHold = r; }
-                target = _localHold ? ExtensionState.Holding
-                    : _remoteHold ? ExtensionState.Held
-                    : ExtensionState.InCall;
+                target = _localHold ? CallState.Holding
+                    : _remoteHold ? CallState.Held
+                    : CallState.InCall;
                 audio = _audio;
                 if (audio != null)
                 {
@@ -810,7 +876,7 @@ public sealed class Line
     /// <summary>
     /// 通話の相手を、ほかの発信先へ転送する（ブラインド転送。転送先が出るのを待たずに渡す）。
     /// 相手が転送を受け付けたら true、受け付けなければ false（どちらも、この時点では通話は続いている）。
-    /// 受け付けたあと、相手が転送先とつながって通話を引き取ると、この内線は待ち受けに戻る
+    /// 受け付けたあと、相手が転送先とつながって通話を引き取ると、この電話機は待ち受けに戻る
     /// （LastEndReason は「転送が済んだ…」）。転送先が出なかった・断ったときは、相手との通話に戻る。
     /// 発信先が分からない・つながっていないときは、例外を出す。
     /// </summary>
@@ -827,7 +893,7 @@ public sealed class Line
         {
             if (Array.IndexOf(Connected, _state) < 0)
             {
-                throw new InvalidOperationException($"内線 {Number} は通話中ではないので、転送できません（今は {_state}）。");
+                throw new InvalidOperationException($"電話機 {Number} は通話中ではないので、転送できません（今は {_state}）。");
             }
             // 相手は、転送先とつながったとたんに切ってくる（返事より先に届くこともある）ので、先に印を付ける。
             _transferPending = true;
@@ -859,10 +925,10 @@ public sealed class Line
     }
 
     /// <summary>
-    /// 取次ぎ転送。この回線の相手を、同じ内線のもう一方の回線（other）の相手とつなぐ
-    /// （ふつうは、この回線を保留にして、other で転送先と話してから呼ぶ）。
-    /// この回線の相手が転送を受け付けたら true、受け付けなければ false（どちらも、この時点では両方の通話は続いている）。
-    /// 受け付けたあと、相手同士がつながると、両方の回線が待ち受けに戻る（LastEndReason は「転送が済んだ…」）。
+    /// 取次ぎ転送。この通話の相手を、同じ電話機のもう一方の通話（other）の相手とつなぐ
+    /// （ふつうは、この通話を保留にして、other で転送先と話してから呼ぶ）。
+    /// この通話の相手が転送を受け付けたら true、受け付けなければ false（どちらも、この時点では両方の通話は続いている）。
+    /// 受け付けたあと、相手同士がつながると、両方の通話が待ち受けに戻る（LastEndReason は「転送が済んだ…」）。
     /// つながらなければ、どちらの通話も続く。
     /// </summary>
     public async Task<bool> AttendedTransferAsync(Line other, TimeSpan? timeout = null, CancellationToken cancel = default)
@@ -874,7 +940,7 @@ public sealed class Line
         }
         if (ReferenceEquals(other, this) || !ReferenceEquals(other.Owner, Owner))
         {
-            throw new ArgumentException("取次ぎ転送の相手は、同じ内線のほかの回線です。", nameof(other));
+            throw new ArgumentException("取次ぎ転送の相手は、同じ電話機のほかの通話です。", nameof(other));
         }
         var wait = timeout ?? TimeSpan.FromSeconds(10);
         if (wait < TimeSpan.Zero)
@@ -885,21 +951,21 @@ public sealed class Line
         if (Array.IndexOf(Connected, other.State) < 0 || target == null)
         {
             throw new InvalidOperationException(
-                $"内線 {Number} の回線 {other.Index + 1} は通話中ではないので、取次ぎ転送できません（今は {other.State}）。");
+                $"電話機 {Number} の通話 {other.Index + 1} は通話中ではないので、取次ぎ転送できません（今は {other.State}）。");
         }
         lock (_lock)
         {
             if (Array.IndexOf(Connected, _state) < 0)
             {
                 throw new InvalidOperationException(
-                    $"内線 {Number} の回線 {Index + 1} は通話中ではないので、取次ぎ転送できません（今は {_state}）。");
+                    $"電話機 {Number} の通話 {Index + 1} は通話中ではないので、取次ぎ転送できません（今は {_state}）。");
             }
             _transferPending = true;
             _transferPartner = other;
         }
         other.SetTransferPending(this);
 
-        Log($"取次ぎ転送を頼む: 回線 {other.Index + 1} の相手（{other.RemoteParty}）へ");
+        Log($"取次ぎ転送を頼む: 通話 {other.Index + 1} の相手（{other.RemoteParty}）へ");
         var ok = false;
         try
         {
@@ -929,7 +995,7 @@ public sealed class Line
         return ok;
     }
 
-    /// <summary>取次ぎ転送のもう一方の回線として、相手が切ってくるのを待つ。</summary>
+    /// <summary>取次ぎ転送のもう一方の通話として、相手が切ってくるのを待つ。</summary>
     private void SetTransferPending(Line partner)
     {
         lock (_lock)
@@ -981,7 +1047,7 @@ public sealed class Line
                 }
             }
             Log($"相手が替わった（取次ぎ転送）: {invite?.Header.From?.FromURI}");
-            TryTransition(ExtensionState.InCall, Connected);
+            TryTransition(CallState.InCall, Connected);
         }
         // SIPUserAgent は、引き継ぎの INVITE に出る前に、前の相手を保留にする。その保留のやり取りと、新しい相手への
         // 返事が行き違うと、音の向きが「保留」のまま残り、新しい相手の音が出なくなることがある。
@@ -1063,7 +1129,7 @@ public sealed class Line
             if (connected)
             {
                 Log($"転送先につながった: {target?.URI}");
-                TryTransition(ExtensionState.InCall, Connected);
+                TryTransition(CallState.InCall, Connected);
                 return;
             }
         }
@@ -1094,7 +1160,7 @@ public sealed class Line
         Log($"転送先につながらなかった: {target?.URI}");
         if (gone)
         {
-            End("転送先につながらず、元の相手も切っていた", Connected);
+            End("転送先につながらず、元の相手も切っていた", CallEndCause.Remote, Connected);
         }
         if (gone || hungUp)
         {
@@ -1125,7 +1191,7 @@ public sealed class Line
         }
         if (code is >= 200 and < 300)
         {
-            if (End(TransferDone, Connected))
+            if (End(TransferDone, CallEndCause.Transferred, Connected))
             {
                 try
                 {
@@ -1191,13 +1257,13 @@ public sealed class Line
         {
             if (Array.IndexOf(Connected, _state) < 0)
             {
-                throw new InvalidOperationException($"内線 {Number} は通話中ではないので、DTMF を送れません（今は {_state}）。");
+                throw new InvalidOperationException($"電話機 {Number} は通話中ではないので、DTMF を送れません（今は {_state}）。");
             }
             audio = _audio;
         }
         if (audio == null)
         {
-            throw new InvalidOperationException($"内線 {Number} は通話中ではないので、DTMF を送れません。");
+            throw new InvalidOperationException($"電話機 {Number} は通話中ではないので、DTMF を送れません。");
         }
 
         // 同時に頼まれても、順に送る（混ざらない）。
@@ -1224,7 +1290,7 @@ public sealed class Line
                 }
                 if (audio.IsStopped)
                 {
-                    throw new InvalidOperationException($"内線 {Number} の通話が終わったので、DTMF を最後まで送れませんでした。");
+                    throw new InvalidOperationException($"電話機 {Number} の通話が終わったので、DTMF を最後まで送れませんでした。");
                 }
             }
         }
@@ -1265,7 +1331,7 @@ public sealed class Line
             if (clock.Elapsed >= timeout)
             {
                 throw new TimeoutException(
-                    $"内線 {Number} で {timeout.TotalSeconds:0.#} 秒待っても、DTMF「{wanted}」が届かなかった（届いたもの: 「{got}」）。");
+                    $"電話機 {Number} で {timeout.TotalSeconds:0.#} 秒待っても、DTMF「{wanted}」が届かなかった（届いたもの: 「{got}」）。");
             }
             await Task.Delay(20, cancel).ConfigureAwait(false);
         }
@@ -1292,8 +1358,8 @@ public sealed class Line
     /// <summary>
     /// 状態が条件に合うまで待つ（もう合っていればすぐ戻る）。時間切れなら TimeoutException。
     /// </summary>
-    public async Task<ExtensionState> WaitForStateAsync(
-        Func<ExtensionState, bool> match, TimeSpan timeout, CancellationToken cancel = default)
+    public async Task<CallState> WaitForStateAsync(
+        Func<CallState, bool> match, TimeSpan timeout, CancellationToken cancel = default)
     {
         if (match is null)
         {
@@ -1304,14 +1370,14 @@ public sealed class Line
             throw new ArgumentOutOfRangeException(nameof(timeout), "待つ時間が負です。");
         }
 
-        TaskCompletionSource<ExtensionState> tcs;
+        TaskCompletionSource<CallState> tcs;
         lock (_lock)
         {
             if (match(_state))
             {
                 return _state;
             }
-            tcs = new TaskCompletionSource<ExtensionState>(TaskCreationOptions.RunContinuationsAsynchronously);
+            tcs = new TaskCompletionSource<CallState>(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiters.Add((match, tcs));
         }
 
@@ -1322,7 +1388,7 @@ public sealed class Line
         catch (TimeoutException)
         {
             throw new TimeoutException(
-                $"内線 {Number} が {timeout.TotalSeconds:0.#} 秒待っても望む状態にならなかった（今は {State}）。");
+                $"電話機 {Number} が {timeout.TotalSeconds:0.#} 秒待っても望む状態にならなかった（今は {State}）。");
         }
         finally
         {
@@ -1331,8 +1397,8 @@ public sealed class Line
     }
 
     /// <summary>状態がこれになるまで待つ。</summary>
-    public Task<ExtensionState> WaitForStateAsync(
-        ExtensionState state, TimeSpan timeout, CancellationToken cancel = default) =>
+    public Task<CallState> WaitForStateAsync(
+        CallState state, TimeSpan timeout, CancellationToken cancel = default) =>
         WaitForStateAsync(s => s == state, timeout, cancel);
 
     /// <summary>SIPUserAgent から着信として渡された INVITE の Call-ID（最近のもの）。</summary>
@@ -1351,9 +1417,9 @@ public sealed class Line
     private const int InviteRetryWatchMs = 2500;
 
     /// <summary>
-    /// 内線がこの回線に割り当てた INVITE が、SIPUserAgent から着信として渡されるかを見張る。
+    /// 電話機がこの通話に割り当てた INVITE が、SIPUserAgent から着信として渡されるかを見張る。
     /// SIPUserAgent は、前の通話の残り（転送の行き違いなどで片付かなかったもの）があると、新しい INVITE を
-    /// 黙って無視する。回線は待ち受けなのに、かけてきた相手には何も返らず、鳴りもしない。
+    /// 黙って無視する。通話は待ち受けなのに、かけてきた相手には何も返らず、鳴りもしない。
     /// 渡されなければ、残りを片付ける（相手が送り直す INVITE で鳴る）。それでも渡されなければ、出られないと返す。
     /// </summary>
     internal void WatchInvite(SIPRequest invite)
@@ -1378,7 +1444,7 @@ public sealed class Line
             {
                 return;
             }
-            Log("着信を受け損ねた（前の通話の残りがあった）ので、回線を片付けた");
+            Log("着信を受け損ねた（前の通話の残りがあった）ので、通話を片付けた");
             try
             {
                 if (_ua.IsCalling || _ua.IsRinging)
@@ -1402,7 +1468,7 @@ public sealed class Line
         {
             lock (_lock)
             {
-                return !_offered.Contains(id) && _state == ExtensionState.Idle && Volatile.Read(ref _disposed) == 0;
+                return !_offered.Contains(id) && _state == CallState.Idle && Volatile.Read(ref _disposed) == 0;
             }
         }
     }
@@ -1412,16 +1478,16 @@ public sealed class Line
         var from = invite.Header.From?.FromURI?.ToString() ?? "(不明)";
         var callId = invite.Header.CallId ?? "";
 
-        if (!string.IsNullOrEmpty(invite.Header.To?.ToTag) || Extension.HasReplaces(invite))
+        if (!string.IsNullOrEmpty(invite.Header.To?.ToTag) || Phone.HasReplaces(invite))
         {
             // 通話の続きの INVITE・通話を引き継ぐ INVITE は、新しい着信ではない
-            // （相手の通話を持つ回線の SIPUserAgent が扱う。どの回線にも無ければ、内線が断る）。
+            // （相手の通話を持つ通話の SIPUserAgent が扱う。どの通話にも無ければ、電話機が断る）。
             return;
         }
 
         if (!Owner.AssignInvite(callId, this))
         {
-            // ほかの回線が受ける・話し中で内線が断る（ここでは何もしない）。
+            // ほかの通話が受ける・話し中で電話機が断る（ここでは何もしない）。
             return;
         }
         lock (_lock)
@@ -1442,7 +1508,7 @@ public sealed class Line
         bool idle;
         lock (_lock)
         {
-            idle = _state == ExtensionState.Idle;
+            idle = _state == CallState.Idle;
             if (idle)
             {
                 _currentCallId = callId;
@@ -1471,7 +1537,7 @@ public sealed class Line
 
         lock (_lock)
         {
-            if (_state != ExtensionState.Idle)
+            if (_state != CallState.Idle)
             {
                 // 受ける準備の間に、自分で発信を始めていた。
                 uas.Reject(SIPResponseStatusCodesEnum.BusyHere, null);
@@ -1481,7 +1547,7 @@ public sealed class Line
             _remoteParty = from;
             _lastEndReason = null;
         }
-        if (!TryTransition(ExtensionState.RingingIn, ExtensionState.Idle))
+        if (!TryTransition(CallState.RingingIn, CallState.Idle))
         {
             lock (_lock) { _pendingIncoming = null; }
             uas.Reject(SIPResponseStatusCodesEnum.BusyHere, null);
@@ -1496,12 +1562,13 @@ public sealed class Line
     /// </summary>
     private CallAudio CreateAudio()
     {
-        var audio = new CallAudio(Owner.ToneHz, _engine.NewRecordingPath(Number));
+        var audio = new CallAudio(Owner.ToneHz, _engine.NewRecordingPath(Number), SentWave, ReceivedWave, _engine.BindAddress);
         audio.DtmfReceived += key => OnDtmf(audio, key);
 
         CallAudio? previous;
         lock (_lock)
         {
+            audio.Port = _audioPort;
             previous = _audio;
             _audio = audio;
             _dtmfReceived.Clear();
@@ -1512,7 +1579,7 @@ public sealed class Line
     /// <summary>
     /// 状態が from のどれかなら、待ち受けに戻してわけを記録する。戻したら true。
     /// </summary>
-    private bool End(string reason, params ExtensionState[] from)
+    private bool End(string reason, CallEndCause cause, params CallState[] from)
     {
         Line? partner;
         lock (_lock)
@@ -1522,6 +1589,8 @@ public sealed class Line
                 return false;
             }
             _lastEndReason = reason;
+            _lastEndCause = cause;
+            _endCount++;
             _currentCallId = null;
             _localHold = false;
             _remoteHold = false;
@@ -1534,10 +1603,10 @@ public sealed class Line
         }
         if (partner != null && reason != TransferDone)
         {
-            // 取次ぎ転送が成り立つ前に、この回線の通話が終わった。もう一方の回線は、ふつうの通話に戻す。
+            // 取次ぎ転送が成り立つ前に、この枠の通話が終わった。もう一方の枠の通話は、ふつうの通話に戻す。
             partner.ClearTransferPending(this);
         }
-        if (!TryTransition(ExtensionState.Idle, from))
+        if (!TryTransition(CallState.Idle, from))
         {
             return false;
         }
@@ -1549,10 +1618,10 @@ public sealed class Line
     }
 
     /// <summary>状態が from のどれかなら next に変える。変えたら true。</summary>
-    private bool TryTransition(ExtensionState next, params ExtensionState[] from)
+    private bool TryTransition(CallState next, params CallState[] from)
     {
-        ExtensionState prev;
-        List<TaskCompletionSource<ExtensionState>>? done = null;
+        CallState prev;
+        List<TaskCompletionSource<CallState>>? done = null;
         lock (_lock)
         {
             prev = _state;
@@ -1593,11 +1662,11 @@ public sealed class Line
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
-            throw new ObjectDisposedException($"内線 {Number}");
+            throw new ObjectDisposedException($"電話機 {Number}");
         }
     }
 
-    /// <summary>回線を片付ける（通話があれば切る）。通信そのものは、内線が閉じる。</summary>
+    /// <summary>通話を片付ける（通話があれば切る）。通信そのものは、電話機が閉じる。</summary>
     internal async Task DisposeLineAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -1606,15 +1675,37 @@ public sealed class Line
         }
         try
         {
-            bool connected;
-            lock (_lock) { connected = Array.IndexOf(Connected, _state) >= 0; }
+            bool connected, dialing;
+            DialAttempt? attempt;
+            Task dial;
+            lock (_lock)
+            {
+                connected = Array.IndexOf(Connected, _state) >= 0;
+                dialing = _state is CallState.Dialing or CallState.RingingOut;
+                attempt = _dial;
+            }
+            lock (_dialLock) { dial = _lastDial; }
             var byes = Volatile.Read(ref _byesSent);
+            var cancels = Volatile.Read(ref _cancelsSent);
             HangupCore();
+            // 切ったすぐあとに片付けると、状態はもう待ち受けだが、取り消し（CANCEL）はまだ出ていないことがある
+            // （切ると先に状態を戻し、CANCEL は DialCore があとから送る）。状態だけでなく、発信が取り消しの途中かも見る
+            // （2026-12-21 の再レビュー。前は待たずに通信を閉じたので、相手は鳴り続けた）。
+            dialing |= attempt is { CancelRequested: true } && !dial.IsCompleted;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             if (connected)
             {
                 // 切断（BYE）は、頼んでから少し遅れて出ていく。出る前に通信を閉じると、相手は通話中のまま残る。
-                var clock = System.Diagnostics.Stopwatch.StartNew();
                 while (Volatile.Read(ref _byesSent) == byes && clock.ElapsedMilliseconds < DisposeFlushMs)
+                {
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+            }
+            else if (dialing)
+            {
+                // 発信の取り消し（CANCEL）も同じ。発信を進めている側（DialCore）が送るので、出ていくか、発信が終わるまで待つ
+                // （2026-12-21 のレビュー。前は待たずに通信を閉じたので、相手は鳴り続けた）。
+                while (Volatile.Read(ref _cancelsSent) == cancels && !dial.IsCompleted && clock.ElapsedMilliseconds < DisposeCancelMs)
                 {
                     await Task.Delay(5).ConfigureAwait(false);
                 }

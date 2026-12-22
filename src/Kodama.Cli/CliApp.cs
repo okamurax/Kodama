@@ -5,7 +5,7 @@ namespace Kodama.Cli;
 
 /// <summary>
 /// kodama コマンドの本体。コマンドを、引数（-c）・ファイル（-f）・標準入力のどれかから読んで、順に動かす。
-/// 電話（内線）は、このプロセスが動いている間だけある。
+/// 電話機は、このプロセスが動いている間だけある。
 /// </summary>
 public static class CliApp
 {

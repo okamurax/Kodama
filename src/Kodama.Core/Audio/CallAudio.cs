@@ -8,7 +8,7 @@ namespace Kodama.Core.Audio;
 
 /// <summary>ある時点の、通話の音声の様子。</summary>
 /// <param name="Active">通話の音声が動いているか（通話が終われば false。数字は終わったときのまま残る）。</param>
-/// <param name="SendingToneHz">送っている音の高さ（ふつうは識別トーン。保留にしている間は保留音。何も送っていなければ 0）。</param>
+/// <param name="SendingToneHz">送っている音の高さ（ふつうは識別トーン。保留にしている間は保留音。何も送っていない・音の出入り口（マイクなど）の音を送っているなら 0）。</param>
 /// <param name="FramesSent">送った音のかたまり（20 ミリ秒ずつ）の数。</param>
 /// <param name="PacketsReceived">受けた RTP の数。</param>
 /// <param name="PacketsLost">抜けた RTP の数。</param>
@@ -44,6 +44,7 @@ internal enum SendMode
 
 /// <summary>
 /// 通話 1 本ぶんの音声。識別トーンを送り続け、受けた音がどのトーンかを当て、RTP の統計を取り、録音する。
+/// 音の出入り口（Port。マイクとスピーカーなど）が付いていれば、識別トーンの代わりにその音を送り、受けた音をそこへ渡す。
 /// </summary>
 internal sealed class CallAudio
 {
@@ -62,6 +63,14 @@ internal sealed class CallAudio
     private readonly Tones.Generator _tone;
     private readonly Tones.Generator _holdTone = new(Tones.HoldHz);
     private int _mode;
+    private IAudioPort? _port;
+
+    /// <summary>音の出入り口。null なら識別トーンを送る。通話の途中でも付け替えられる。</summary>
+    public IAudioPort? Port
+    {
+        get => Volatile.Read(ref _port);
+        set => Volatile.Write(ref _port, value);
+    }
 
     /// <summary>今送る音。</summary>
     public SendMode Mode
@@ -80,6 +89,8 @@ internal sealed class CallAudio
     private int _sendALaw;
     private int _dtmfSending;
     private readonly DtmfTracker _dtmf = new();
+    private readonly WaveHistory? _sentWave;
+    private readonly WaveHistory? _receivedWave;
 
     /// <summary>DTMF を 1 つ受けた（0〜9 は 0〜9、* は 10、# は 11、A〜D は 12〜15）。</summary>
     public event Action<byte>? DtmfReceived;
@@ -106,8 +117,14 @@ internal sealed class CallAudio
 
     public VoIPMediaSession Session { get; }
 
-    public CallAudio(int toneHz, string? recordingPath)
+    /// <param name="sentWave">送った音の波形を足す先（画面の波形メーター用）。null なら覚えない。</param>
+    /// <param name="receivedWave">受けた音の波形を足す先。</param>
+    /// <param name="bindAddress">RTP を待ち受けるアドレス（電話機の SIP と同じもの）。null ならすべてのアドレスで待ち受ける。</param>
+    public CallAudio(int toneHz, string? recordingPath, WaveHistory? sentWave = null, WaveHistory? receivedWave = null,
+        System.Net.IPAddress? bindAddress = null)
     {
+        _sentWave = sentWave;
+        _receivedWave = receivedWave;
         _tone = new Tones.Generator(toneHz);
         _recording = recordingPath != null ? new WavWriter(recordingPath) : null;
 
@@ -117,7 +134,12 @@ internal sealed class CallAudio
         _source.RestrictFormats(f => f.Codec is AudioCodecsEnum.PCMU or AudioCodecsEnum.PCMA);
 
         // 音源は、使えるコーデック（G.711 だけ）を SDP に載せるために渡す。音そのものは、SendLoopAsync が自分で送る。
-        Session = new VoIPMediaSession(new MediaEndPoints { AudioSource = _source });
+        // RTP も、SIP と同じアドレスだけで待ち受ける（2026-12-21 のレビュー。前は --bind 127.0.0.1 でも、RTP はすべてのアドレスで待ち受けていた）。
+        Session = new VoIPMediaSession(new VoIPMediaSessionConfig
+        {
+            MediaEndPoint = new MediaEndPoints { AudioSource = _source },
+            BindAddress = bindAddress,
+        });
         Session.AcceptRtpFromAny = true;
         Session.OnAudioFormatsNegotiated += formats =>
         {
@@ -158,7 +180,7 @@ internal sealed class CallAudio
 
                 return new AudioStatus(
                     active,
-                    Mode switch { SendMode.Tone => _tone.Hz, SendMode.HoldTone => Tones.HoldHz, _ => 0 },
+                    Mode switch { SendMode.Tone => Port is null ? _tone.Hz : 0, SendMode.HoldTone => Tones.HoldHz, _ => 0 },
                     Interlocked.Read(ref _framesSent),
                     _stats.Received, _stats.Lost, _stats.OutOfOrder, _stats.JitterMs,
                     heard, Math.Max(-100, level), since, _recording?.Path);
@@ -223,6 +245,20 @@ internal sealed class CallAudio
                 }
             }
             _recording?.Write(samples);
+            _receivedWave?.Add(samples);
+
+            // 自分が保留にしている間は、相手の音を出さない（相手に保留にされている間の保留音は出す）。
+            if (Port is { } port && Mode != SendMode.HoldTone)
+            {
+                try
+                {
+                    port.Play(samples);
+                }
+                catch (Exception)
+                {
+                    // 出入り口のつまずきで、通話を止めない。
+                }
+            }
         }
         catch (Exception)
         {
@@ -260,7 +296,25 @@ internal sealed class CallAudio
         }
     }
 
-    /// <summary>通話が始まったら、20 ミリ秒ごとにトーンを送り続ける。</summary>
+    /// <summary>出入り口から 1 かたまり読む。まだ無い・つまずいたときは無音。</summary>
+    private static short[] ReadPort(IAudioPort port)
+    {
+        var frame = new short[Tones.FrameSamples];
+        try
+        {
+            if (!port.ReadFrame(frame))
+            {
+                Array.Clear(frame, 0, frame.Length);
+            }
+        }
+        catch (Exception)
+        {
+            Array.Clear(frame, 0, frame.Length);
+        }
+        return frame;
+    }
+
+    /// <summary>通話が始まったら、20 ミリ秒ごとに音（識別トーンか、出入り口の音）を送り続ける。</summary>
     private async Task SendLoopAsync()
     {
         var token = _stop.Token;
@@ -293,7 +347,7 @@ internal sealed class CallAudio
                         sent++;
                         continue;
                     }
-                    var samples = mode == SendMode.HoldTone ? _holdTone.Next() : _tone.Next();
+                    var samples = mode == SendMode.HoldTone ? _holdTone.Next() : Port is { } port ? ReadPort(port) : _tone.Next();
                     var aLaw = Volatile.Read(ref _sendALaw) != 0;
                     var payload = new byte[samples.Length];
                     for (var i = 0; i < samples.Length; i++)
@@ -304,6 +358,7 @@ internal sealed class CallAudio
                     {
                         Session.SendAudio((uint)samples.Length, payload);
                         Interlocked.Increment(ref _framesSent);
+                        _sentWave?.Add(samples);
                     }
                     catch (Exception)
                     {

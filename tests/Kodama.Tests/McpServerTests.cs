@@ -17,9 +17,9 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
 
     private static readonly string[] ToolNames =
     [
-        "add_extension", "answer", "attended_transfer", "dial", "get_events", "get_sip_trace", "get_status",
-        "hangup", "hold", "list_extensions", "remove_extension", "resume", "send_dtmf", "transfer",
-        "wait_for_dtmf", "wait_for_registration", "wait_for_state", "wait_for_tone",
+        "add_blf", "add_phone", "answer", "attended_transfer", "dial", "get_events", "get_sip_trace", "get_status",
+        "hangup", "hold", "list_phones", "remove_blf", "remove_phone", "resume", "send_dtmf", "transfer",
+        "wait_for_blf", "wait_for_dtmf", "wait_for_registration", "wait_for_state", "wait_for_tone",
     ];
 
     private McpClient _client = null!;
@@ -73,11 +73,11 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
     private async Task TalkAsync(string from, string destination, int fromLine = 1, string? to = null)
     {
         to ??= destination;
-        var dial = await CallAsync("dial", ("extension", from), ("destination", destination), ("line", fromLine));
+        var dial = await CallAsync("dial", ("phone", from), ("destination", destination), ("line", fromLine));
         Assert.Equal("in_progress", dial.GetProperty("result").GetString());
-        Assert.True((await CallAsync("wait_for_state", ("extension", to), ("states", "RingingIn"))).GetProperty("reached").GetBoolean());
-        await CallAsync("answer", ("extension", to));
-        Assert.True((await CallAsync("wait_for_state", ("extension", from), ("states", "InCall"), ("line", fromLine)))
+        Assert.True((await CallAsync("wait_for_state", ("phone", to), ("states", "RingingIn"))).GetProperty("reached").GetBoolean());
+        await CallAsync("answer", ("phone", to));
+        Assert.True((await CallAsync("wait_for_state", ("phone", from), ("states", "InCall"), ("line", fromLine)))
             .GetProperty("reached").GetBoolean());
     }
 
@@ -105,44 +105,44 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
         }
 
         var dial = tools.Single(t => t.Name == "dial").JsonSchema;
-        Assert.Equal(["extension", "destination", "line", "waitSeconds"], dial.GetProperty("properties").EnumerateObject().Select(p => p.Name));
-        Assert.Equal(["extension", "destination"], dial.GetProperty("required").EnumerateArray().Select(r => r.GetString()));
+        Assert.Equal(["phone", "destination", "line", "waitSeconds"], dial.GetProperty("properties").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["phone", "destination"], dial.GetProperty("required").EnumerateArray().Select(r => r.GetString()));
     }
 
     [Fact]
-    public async Task MCP_で_内線を足し_通話し_音と_DTMF_を確かめ_保留して_切る()
+    public async Task MCP_で_電話機を足し_通話し_音と_DTMF_を確かめ_保留して_切る()
     {
-        var a = await CallAsync("add_extension", ("number", "101"));
-        var b = await CallAsync("add_extension", ("number", "102"));
+        var a = await CallAsync("add_phone", ("number", "101"));
+        var b = await CallAsync("add_phone", ("number", "102"));
         Assert.StartsWith("sip:101@127.0.0.1:", a.GetProperty("uri").GetString());
 
         await TalkAsync("101", "102");
 
-        var heard = await CallAsync("wait_for_tone", ("extension", "101"), ("fromExtension", "102"));
+        var heard = await CallAsync("wait_for_tone", ("phone", "101"), ("fromPhone", "102"));
         Assert.True(heard.GetProperty("reached").GetBoolean());
         Assert.Equal(b.GetProperty("tone_hz").GetInt32(), heard.GetProperty("status").GetProperty("audio").GetProperty("heard_tone_hz").GetInt32());
-        Assert.True((await CallAsync("wait_for_tone", ("extension", "102"), ("hz", a.GetProperty("tone_hz").GetInt32())))
+        Assert.True((await CallAsync("wait_for_tone", ("phone", "102"), ("hz", a.GetProperty("tone_hz").GetInt32())))
             .GetProperty("reached").GetBoolean());
 
-        await CallAsync("send_dtmf", ("extension", "101"), ("digits", "42#"));
-        var dtmf = await CallAsync("wait_for_dtmf", ("extension", "102"), ("digits", "42#"));
+        await CallAsync("send_dtmf", ("phone", "101"), ("digits", "42#"));
+        var dtmf = await CallAsync("wait_for_dtmf", ("phone", "102"), ("digits", "42#"));
         Assert.True(dtmf.GetProperty("reached").GetBoolean());
 
-        Assert.Equal("Holding", (await CallAsync("hold", ("extension", "102"))).GetProperty("state").GetString());
-        Assert.True((await CallAsync("wait_for_state", ("extension", "101"), ("states", "Held"))).GetProperty("reached").GetBoolean());
-        Assert.True((await CallAsync("wait_for_tone", ("extension", "101"), ("hz", 3300))).GetProperty("reached").GetBoolean());
-        Assert.Equal("InCall", (await CallAsync("resume", ("extension", "102"))).GetProperty("state").GetString());
-        Assert.True((await CallAsync("wait_for_state", ("extension", "101"), ("states", "InCall"))).GetProperty("reached").GetBoolean());
+        Assert.Equal("Holding", (await CallAsync("hold", ("phone", "102"))).GetProperty("state").GetString());
+        Assert.True((await CallAsync("wait_for_state", ("phone", "101"), ("states", "Held"))).GetProperty("reached").GetBoolean());
+        Assert.True((await CallAsync("wait_for_tone", ("phone", "101"), ("hz", 3300))).GetProperty("reached").GetBoolean());
+        Assert.Equal("InCall", (await CallAsync("resume", ("phone", "102"))).GetProperty("state").GetString());
+        Assert.True((await CallAsync("wait_for_state", ("phone", "101"), ("states", "InCall"))).GetProperty("reached").GetBoolean());
 
-        var list = await CallAsync("list_extensions");
-        Assert.All(list.GetProperty("extensions").EnumerateArray(),
+        var list = await CallAsync("list_phones");
+        Assert.All(list.GetProperty("phones").EnumerateArray(),
             e => Assert.Equal("InCall", e.GetProperty("lines")[0].GetProperty("state").GetString()));
 
-        await CallAsync("hangup", ("extension", "101"));
-        var idle = await CallAsync("wait_for_state", ("extension", "102"), ("states", "Idle"));
+        await CallAsync("hangup", ("phone", "101"));
+        var idle = await CallAsync("wait_for_state", ("phone", "102"), ("states", "Idle"));
         Assert.Equal("相手が切った", idle.GetProperty("status").GetProperty("last_end_reason").GetString());
 
-        var events = await CallAsync("get_events", ("extension", "101"));
+        var events = await CallAsync("get_events", ("phone", "101"));
         Assert.Contains(events.GetProperty("events").EnumerateArray(), e => e.GetProperty("text").GetString()!.StartsWith("発信: "));
         var sip = await CallAsync("get_sip_trace", ("contains", "BYE"), ("full", true));
         Assert.Contains(sip.GetProperty("messages").EnumerateArray(), m => m.GetProperty("message").GetString()!.StartsWith("BYE "));
@@ -151,20 +151,20 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
     [Fact]
     public async Task MCP_で_取次ぎ転送する()
     {
-        await CallAsync("add_extension", ("number", "201"), ("lines", 2));
-        await CallAsync("add_extension", ("number", "202"));
-        await CallAsync("add_extension", ("number", "203"));
+        await CallAsync("add_phone", ("number", "201"), ("lines", 2));
+        await CallAsync("add_phone", ("number", "202"));
+        await CallAsync("add_phone", ("number", "203"));
 
         await TalkAsync("201", "202");
-        await CallAsync("hold", ("extension", "201"), ("line", 1));
+        await CallAsync("hold", ("phone", "201"), ("line", 1));
         await TalkAsync("201", "203", fromLine: 2);
-        var transfer = await CallAsync("attended_transfer", ("extension", "201"), ("line", 1), ("otherLine", 2));
+        var transfer = await CallAsync("attended_transfer", ("phone", "201"), ("line", 1), ("otherLine", 2));
         Assert.True(transfer.GetProperty("accepted").GetBoolean());
 
-        Assert.True((await CallAsync("wait_for_state", ("extension", "201"), ("states", "Idle"), ("line", 1))).GetProperty("reached").GetBoolean());
-        Assert.True((await CallAsync("wait_for_state", ("extension", "201"), ("states", "Idle"), ("line", 2))).GetProperty("reached").GetBoolean());
-        Assert.True((await CallAsync("wait_for_tone", ("extension", "202"), ("fromExtension", "203"))).GetProperty("reached").GetBoolean());
-        Assert.True((await CallAsync("wait_for_tone", ("extension", "203"), ("fromExtension", "202"))).GetProperty("reached").GetBoolean());
+        Assert.True((await CallAsync("wait_for_state", ("phone", "201"), ("states", "Idle"), ("line", 1))).GetProperty("reached").GetBoolean());
+        Assert.True((await CallAsync("wait_for_state", ("phone", "201"), ("states", "Idle"), ("line", 2))).GetProperty("reached").GetBoolean());
+        Assert.True((await CallAsync("wait_for_tone", ("phone", "202"), ("fromPhone", "203"))).GetProperty("reached").GetBoolean());
+        Assert.True((await CallAsync("wait_for_tone", ("phone", "203"), ("fromPhone", "202"))).GetProperty("reached").GetBoolean());
     }
 
     [Fact]
@@ -175,13 +175,13 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
         pbx.Users["301"] = secret;
         pbx.Users["302"] = secret;
 
-        var a = await CallAsync("add_extension", ("number", "301"), ("server", pbx.Server), ("password", secret));
+        var a = await CallAsync("add_phone", ("number", "301"), ("server", pbx.Server), ("password", secret));
         Assert.Equal($"301@{pbx.Server}", a.GetProperty("account").GetString());
         // パスワードは、どの答えにも出ない。
         Assert.DoesNotContain(secret, a.GetRawText());
-        await CallAsync("add_extension", ("number", "desk2"), ("server", pbx.Server), ("user", "302"), ("password", secret));
-        Assert.True((await CallAsync("wait_for_registration", ("extension", "301"))).GetProperty("registered").GetBoolean());
-        var b = await CallAsync("wait_for_registration", ("extension", "desk2"));
+        await CallAsync("add_phone", ("number", "desk2"), ("server", pbx.Server), ("user", "302"), ("password", secret));
+        Assert.True((await CallAsync("wait_for_registration", ("phone", "301"))).GetProperty("registered").GetBoolean());
+        var b = await CallAsync("wait_for_registration", ("phone", "desk2"));
         Assert.True(b.GetProperty("registered").GetBoolean());
         Assert.Equal("Registered", b.GetProperty("status").GetProperty("registration").GetString());
         Assert.True(pbx.Bindings.ContainsKey("301") && pbx.Bindings.ContainsKey("302"));
@@ -189,19 +189,19 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
         // PBX でのユーザー名（302）でかける。
         await TalkAsync("301", "302", to: "desk2");
         Assert.Equal(1, pbx.InvitesForwarded);
-        Assert.True((await CallAsync("wait_for_tone", ("extension", "301"), ("fromExtension", "desk2"))).GetProperty("reached").GetBoolean());
+        Assert.True((await CallAsync("wait_for_tone", ("phone", "301"), ("fromPhone", "desk2"))).GetProperty("reached").GetBoolean());
         Assert.DoesNotContain(secret, (await CallAsync("get_sip_trace", ("full", true), ("last", 200))).GetRawText());
         Assert.DoesNotContain(secret, (await CallAsync("get_events", ("last", 200))).GetRawText());
 
         // パスワード違いは、エラーではなく registered: false とわけで分かる。
-        await CallAsync("add_extension", ("number", "303"), ("server", pbx.Server), ("password", "wrong"));
-        var bad = await CallAsync("wait_for_registration", ("extension", "303"));
+        await CallAsync("add_phone", ("number", "303"), ("server", pbx.Server), ("password", "wrong"));
+        var bad = await CallAsync("wait_for_registration", ("phone", "303"));
         Assert.False(bad.GetProperty("registered").GetBoolean());
         Assert.Equal("Failed", bad.GetProperty("status").GetProperty("registration").GetString());
         Assert.False(string.IsNullOrWhiteSpace(bad.GetProperty("status").GetProperty("registration_error").GetString()));
 
         // 外すと、登録が消える。
-        await CallAsync("remove_extension", ("number", "301"));
+        await CallAsync("remove_phone", ("number", "301"));
         Assert.False(pbx.Bindings.ContainsKey("301"));
     }
 
@@ -209,49 +209,49 @@ public class McpServerTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task 誤った頼みは_わけの分かるエラーで返り_サーバーは動き続ける()
     {
         // わけが、AI に読める文で届く。
-        Assert.Contains("add_extension", await FailAsync("get_status", ("extension", "101")));
-        await CallAsync("add_extension", ("number", "101"));
-        Assert.Contains("内線 999 はありません", await FailAsync("dial", ("extension", "999"), ("destination", "101")));
-        Assert.Contains("回線は 1〜1", await FailAsync("hangup", ("extension", "101"), ("line", 2)));
-        Assert.Contains("0〜60", await FailAsync("wait_for_state", ("extension", "101"), ("states", "Idle"), ("timeoutSeconds", 61)));
-        Assert.Contains("RingingIn", await FailAsync("wait_for_state", ("extension", "101"), ("states", "Busy")));
-        Assert.False(string.IsNullOrWhiteSpace(await FailAsync("hold", ("extension", "101"))));
-        Assert.False(string.IsNullOrWhiteSpace(await FailAsync("add_extension", ("number", "101"))));
+        Assert.Contains("add_phone", await FailAsync("get_status", ("phone", "101")));
+        await CallAsync("add_phone", ("number", "101"));
+        Assert.Contains("電話機 999 はありません", await FailAsync("dial", ("phone", "999"), ("destination", "101")));
+        Assert.Contains("通話は 1〜1", await FailAsync("hangup", ("phone", "101"), ("line", 2)));
+        Assert.Contains("0〜60", await FailAsync("wait_for_state", ("phone", "101"), ("states", "Idle"), ("timeoutSeconds", 61)));
+        Assert.Contains("RingingIn", await FailAsync("wait_for_state", ("phone", "101"), ("states", "Busy")));
+        Assert.False(string.IsNullOrWhiteSpace(await FailAsync("hold", ("phone", "101"))));
+        Assert.False(string.IsNullOrWhiteSpace(await FailAsync("add_phone", ("number", "101"))));
 
         // 引数が足りない・型が違う・道具が無い。
-        await FailAsync("dial", ("extension", "101"));
+        await FailAsync("dial", ("phone", "101"));
         await FailAsync("hangup");
-        await FailAsync("hangup", ("extension", "101"), ("line", "二"));
-        await FailAsync("add_extension", ("number", "102"), ("lines", 1.5));
-        await FailAsync("no_such_tool", ("extension", "101"));
-        await FailAsync("add_extension", ("number", new string('1', 100_000)));
+        await FailAsync("hangup", ("phone", "101"), ("line", "二"));
+        await FailAsync("add_phone", ("number", "102"), ("lines", 1.5));
+        await FailAsync("no_such_tool", ("phone", "101"));
+        await FailAsync("add_phone", ("number", new string('1', 100_000)));
 
         // 時間切れはエラーではない。
-        var wait = await CallAsync("wait_for_state", ("extension", "101"), ("states", "InCall"), ("timeoutSeconds", 0.1));
+        var wait = await CallAsync("wait_for_state", ("phone", "101"), ("states", "InCall"), ("timeoutSeconds", 0.1));
         Assert.False(wait.GetProperty("reached").GetBoolean());
 
         // そのあとも、普通に使える。
-        var list = await CallAsync("list_extensions");
-        Assert.Equal(["101"], list.GetProperty("extensions").EnumerateArray().Select(e => e.GetProperty("number").GetString()));
-        await CallAsync("add_extension", ("number", "102"));
+        var list = await CallAsync("list_phones");
+        Assert.Equal(["101"], list.GetProperty("phones").EnumerateArray().Select(e => e.GetProperty("number").GetString()));
+        await CallAsync("add_phone", ("number", "102"));
         await TalkAsync("101", "102");
     }
 
     [Fact]
     public async Task 同時に呼んでも_どれも答えが返る()
     {
-        await CallAsync("add_extension", ("number", "101"));
-        await CallAsync("add_extension", ("number", "102"));
+        await CallAsync("add_phone", ("number", "101"));
+        await CallAsync("add_phone", ("number", "102"));
 
         // 待つ道具を先に出しておき、その間にほかの道具を呼ぶ（待っている間、サーバーは止まらない）。
-        var ringing = CallAsync("wait_for_state", ("extension", "102"), ("states", "RingingIn"), ("timeoutSeconds", 20));
-        var talking = CallAsync("wait_for_state", ("extension", "101"), ("states", "InCall"), ("timeoutSeconds", 20));
-        var many = Enumerable.Range(0, 20).Select(_ => CallAsync("list_extensions")).ToArray();
-        await CallAsync("dial", ("extension", "101"), ("destination", "102"));
+        var ringing = CallAsync("wait_for_state", ("phone", "102"), ("states", "RingingIn"), ("timeoutSeconds", 20));
+        var talking = CallAsync("wait_for_state", ("phone", "101"), ("states", "InCall"), ("timeoutSeconds", 20));
+        var many = Enumerable.Range(0, 20).Select(_ => CallAsync("list_phones")).ToArray();
+        await CallAsync("dial", ("phone", "101"), ("destination", "102"));
         Assert.True((await ringing).GetProperty("reached").GetBoolean());
-        await CallAsync("answer", ("extension", "102"));
+        await CallAsync("answer", ("phone", "102"));
         Assert.True((await talking).GetProperty("reached").GetBoolean());
-        Assert.All(await Task.WhenAll(many), r => Assert.Equal(2, r.GetProperty("extensions").GetArrayLength()));
+        Assert.All(await Task.WhenAll(many), r => Assert.Equal(2, r.GetProperty("phones").GetArrayLength()));
     }
 
     [Theory]

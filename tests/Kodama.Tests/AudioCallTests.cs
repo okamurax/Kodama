@@ -16,8 +16,8 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task 通話すると_互いの識別トーンが聞こえる()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         Assert.NotEqual(a.ToneHz, b.ToneHz);
         Assert.Null(a.Audio);
 
@@ -39,8 +39,8 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task 一秒話すと_およそ_50_個届き_抜けは無い()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         await ConnectAsync(a, b);
         await a.WaitToHearAsync(b, Wait);
 
@@ -65,14 +65,14 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task 切ると_音声は止まり_数字は残る()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         await ConnectAsync(a, b);
         await a.WaitToHearAsync(b, Wait);
         await b.WaitToHearAsync(a, Wait);
 
         await a.HangupAsync();
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
 
         foreach (var ext in new[] { a, b })
         {
@@ -92,9 +92,9 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task 相手を替えると_聞こえるトーンも替わる()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
-        var c = Engine.AddExtension("103");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
+        var c = Engine.AddPhone("103");
         Assert.Equal(3, new[] { a.ToneHz, b.ToneHz, c.ToneHz }.Distinct().Count());
 
         await ConnectAsync(a, b);
@@ -112,7 +112,7 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task 二組が同時に話しても_音は混ざらない()
     {
-        var exts = Enumerable.Range(0, 4).Select(i => Engine.AddExtension((101 + i).ToString())).ToArray();
+        var exts = Enumerable.Range(0, 4).Select(i => Engine.AddPhone((101 + i).ToString())).ToArray();
         await ConnectAsync(exts[0], exts[1]);
         await ConnectAsync(exts[2], exts[3]);
 
@@ -129,8 +129,8 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task トーンの高さは_決められる_次の通話から効く()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         b.ToneHz = 3100;
         await ConnectAsync(a, b);
         Assert.Equal(3100, (await a.WaitForToneAsync(3100, Wait))!.HeardToneHz);
@@ -149,10 +149,10 @@ public class AudioCallTests : EngineTestBase
     }
 
     [Fact]
-    public async Task 同じトーンの内線同士でも_通話はできる()
+    public async Task 同じトーンの電話機同士でも_通話はできる()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         b.ToneHz = a.ToneHz;
         await ConnectAsync(a, b);
         await a.WaitToHearAsync(b, Wait);
@@ -172,7 +172,7 @@ public class AudioCallTests : EngineTestBase
     [InlineData(int.MinValue)]
     public async Task 表に無い高さは_決められない_待てない(int hz)
     {
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         var before = a.ToneHz;
         Assert.Throws<ArgumentOutOfRangeException>(() => a.ToneHz = hz);
         Assert.Equal(before, a.ToneHz);
@@ -182,7 +182,7 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public void 表の高さは_どれも決められる()
     {
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         foreach (var hz in Tones.Table)
         {
             a.ToneHz = hz;
@@ -193,7 +193,7 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public void 保留音の高さは_識別トーンにできない()
     {
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         Assert.Throws<ArgumentOutOfRangeException>(() => a.ToneHz = Tones.HoldHz);
         Assert.Equal(Tones.Table[0], a.ToneHz);
     }
@@ -202,7 +202,7 @@ public class AudioCallTests : EngineTestBase
     public void トーンは足した順に割り当て_使い切ったら初めに戻る()
     {
         var tones = Enumerable.Range(0, Tones.Table.Count + 2)
-            .Select(i => Engine.AddExtension((200 + i).ToString()).ToneHz).ToArray();
+            .Select(i => Engine.AddPhone((200 + i).ToString()).ToneHz).ToArray();
         Assert.Equal(Tones.Table, tones.Take(Tones.Table.Count));
         Assert.Equal(Tones.Table[0], tones[Tones.Table.Count]);
         Assert.Equal(Tones.Table[1], tones[Tones.Table.Count + 1]);
@@ -211,7 +211,7 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task 通話していなければ_トーンは聞こえない()
     {
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         Assert.Null(await a.WaitForToneAsync(null, TimeSpan.Zero));
         var ex = await Assert.ThrowsAsync<TimeoutException>(() => a.WaitForToneAsync(500, TimeSpan.FromMilliseconds(60)));
         Assert.Contains("500", ex.Message);
@@ -223,10 +223,10 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task 鳴っているだけでは_トーンは聞こえない()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         var dial = a.Dial("102");
-        await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
+        await b.WaitForStateAsync(CallState.RingingIn, Wait);
         await Task.Delay(300);
         Assert.Null(a.Audio?.HeardToneHz);
         Assert.Null(b.Audio?.HeardToneHz);
@@ -239,7 +239,7 @@ public class AudioCallTests : EngineTestBase
     [Fact]
     public async Task トーンを待つのは_取り消せる()
     {
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         using var cts = new CancellationTokenSource(50);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => a.WaitForToneAsync(500, Wait, cts.Token));
     }
@@ -254,8 +254,8 @@ public class AudioCallTests : EngineTestBase
         {
             Engine.RecordingDirectory = dir;
             Assert.True(Directory.Exists(dir));
-            var a = Engine.AddExtension("101");
-            var b = Engine.AddExtension("*9#");   // ファイルの名前に使えない字のある番号
+            var a = Engine.AddPhone("101");
+            var b = Engine.AddPhone("*9#");   // ファイルの名前に使えない字のある番号
             await ConnectAsync(a, b);
             await a.WaitToHearAsync(b, Wait);
             await b.WaitToHearAsync(a, Wait);
@@ -263,7 +263,7 @@ public class AudioCallTests : EngineTestBase
             var pathA = a.Audio!.RecordingPath!;
             var pathB = b.Audio!.RecordingPath!;
             await a.HangupAsync();
-            await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+            await b.WaitForStateAsync(CallState.Idle, Wait);
 
             Assert.Equal(dir, Path.GetDirectoryName(pathA));
             Assert.EndsWith("-101-rx.wav", pathA);
@@ -307,13 +307,13 @@ public class AudioCallTests : EngineTestBase
     public async Task 音声のポートに壊れたパケットを浴びても_通話は続く(int seed)
     {
         var rng = new Random(seed);
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         await ConnectAsync(a, b);
         await a.WaitToHearAsync(b, Wait);
 
         // a が受ける音声のポートは、a が送った INVITE の SDP に書いてある。
-        var invite = Engine.SipTrace.First(t => t.Sent && t.Extension == "101" && t.Summary.StartsWith("INVITE"));
+        var invite = Engine.SipTrace.First(t => t.Sent && t.Phone == "101" && t.Summary.StartsWith("INVITE"));
         var port = int.Parse(Regex.Match(invite.Message, @"m=audio (\d+) ").Groups[1].Value);
         Assert.InRange(port, 1024, 65535);
 
@@ -327,8 +327,8 @@ public class AudioCallTests : EngineTestBase
         await Task.Delay(500);
 
         // よそから何が来ても、落ちずに、相手のトーンに戻る。
-        Assert.Equal(ExtensionState.InCall, a.State);
-        Assert.Equal(ExtensionState.InCall, b.State);
+        Assert.Equal(CallState.InCall, a.State);
+        Assert.Equal(CallState.InCall, b.State);
         await a.WaitToHearAsync(b, Wait);
         var status = a.Audio!;
         Assert.True(status.PacketsLost >= 0);
@@ -336,7 +336,7 @@ public class AudioCallTests : EngineTestBase
         Assert.False(double.IsNaN(status.HeardLevelDb));
 
         await a.HangupAsync();
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
     }
 
     private static byte[] FuzzRtp(Random rng)

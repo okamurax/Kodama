@@ -25,7 +25,7 @@ public class FuzzTests : EngineTestBase
     public async Task でたらめな操作の列のあとも_通話できる(int seed)
     {
         var rng = new Random(seed);
-        var exts = new[] { Engine.AddExtension("101"), Engine.AddExtension("102"), Engine.AddExtension("103") };
+        var exts = new[] { Engine.AddPhone("101"), Engine.AddPhone("102"), Engine.AddPhone("103") };
         var dials = new List<Task<bool>>();
         var log = new List<string>();
 
@@ -99,10 +99,10 @@ public class FuzzTests : EngineTestBase
 
             foreach (var e in exts)
             {
-                Assert.Equal(ExtensionState.Idle, e.State);
+                Assert.Equal(CallState.Idle, e.State);
             }
             await ConnectAsync(exts[0], exts[1]);
-            await ConnectAsync(exts[2], Engine.AddExtension("104"));
+            await ConnectAsync(exts[2], Engine.AddPhone("104"));
         }
         catch
         {
@@ -119,7 +119,7 @@ public class FuzzTests : EngineTestBase
     [MemberData(nameof(Seeds), 4)]
     public async Task 四方から同時にでたらめに操作しても_固まらない(int seed)
     {
-        var exts = Enumerable.Range(0, 4).Select(i => Engine.AddExtension((101 + i).ToString())).ToArray();
+        var exts = Enumerable.Range(0, 4).Select(i => Engine.AddPhone((101 + i).ToString())).ToArray();
         var dials = new System.Collections.Concurrent.ConcurrentBag<Task<bool>>();
 
         await Task.WhenAll(Enumerable.Range(0, 8).Select(worker => Task.Run(async () =>
@@ -162,26 +162,26 @@ public class FuzzTests : EngineTestBase
 
     [Theory]
     [MemberData(nameof(Seeds), 3)]
-    public void でたらめな内線番号は_断るか_そのまま足せる(int seed)
+    public void でたらめな電話機の番号は_断るか_そのまま足せる(int seed)
     {
         var rng = new Random(seed);
         for (var i = 0; i < 400; i++)
         {
             var number = RandomText(rng, rng.Next(0, 40));
-            var before = Engine.Extensions.Count;
+            var before = Engine.Phones.Count;
             try
             {
-                var ext = Engine.AddExtension(number);
-                Assert.True(Extension.IsValidNumber(number), Show(number));
+                var ext = Engine.AddPhone(number);
+                Assert.True(Phone.IsValidNumber(number), Show(number));
                 Assert.Equal(number, ext.Number);
-                Assert.Equal(before + 1, Engine.Extensions.Count);
+                Assert.Equal(before + 1, Engine.Phones.Count);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
-                Assert.Equal(before, Engine.Extensions.Count);
+                Assert.Equal(before, Engine.Phones.Count);
                 if (ex is ArgumentException)
                 {
-                    Assert.False(Extension.IsValidNumber(number), Show(number));
+                    Assert.False(Phone.IsValidNumber(number), Show(number));
                 }
             }
         }
@@ -192,7 +192,7 @@ public class FuzzTests : EngineTestBase
     public void SIP_の_URI_でないでたらめな発信先は_何も送らずに断る(int seed)
     {
         var rng = new Random(seed);
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         for (var i = 0; i < 2000; i++)
         {
             var dest = RandomText(rng, rng.Next(0, 300)).Replace("@", "");
@@ -202,7 +202,7 @@ public class FuzzTests : EngineTestBase
             }
             var ex = Assert.ThrowsAny<Exception>(() => { _ = a.Dial(dest); });
             Assert.True(ex is ArgumentException or InvalidOperationException, $"{Show(dest)} → {ex.GetType().Name}");
-            Assert.Equal(ExtensionState.Idle, a.State);
+            Assert.Equal(CallState.Idle, a.State);
         }
         Assert.Empty(Engine.SipTrace);
     }
@@ -212,7 +212,7 @@ public class FuzzTests : EngineTestBase
     public async Task でたらめな_SIP_の_URI_への発信は_断るか_取り消せる(int seed)
     {
         var rng = new Random(seed);
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         string[] hosts = ["127.0.0.1", "127.0.0.1:9", "127.0.0.1:0", "127.0.0.1:65535", "127.0.0.1:65536",
             "127.0.0.1:-5", "127.0.0.1:1e3", "[::1]", "[::1]:9", "[::1", "::1", "", ":", "127.0.0.1:", "127.0.0.1::9",
             "127.0.0.1:9:9", "127.0.0.256", "127.1", "0.0.0.0:9", "localhost:9"];
@@ -231,7 +231,7 @@ public class FuzzTests : EngineTestBase
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
-                Assert.Equal(ExtensionState.Idle, a.State);
+                Assert.Equal(CallState.Idle, a.State);
                 continue;
             }
 
@@ -245,10 +245,10 @@ public class FuzzTests : EngineTestBase
             {
                 Assert.Fail($"発信が終わらない: {Show(dest)}");
             }
-            Assert.Equal(ExtensionState.Idle, a.State);
+            Assert.Equal(CallState.Idle, a.State);
         }
 
-        var b = Engine.AddExtension("102");
+        var b = Engine.AddPhone("102");
         await ConnectAsync(a, b);
     }
 
@@ -259,8 +259,8 @@ public class FuzzTests : EngineTestBase
     public async Task 壊れたパケットを浴びても_落ちずに_通話できる(int seed)
     {
         var rng = new Random(seed);
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
 
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var from = ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
@@ -279,7 +279,7 @@ public class FuzzTests : EngineTestBase
         await SettleAsync(a, b);
         await ConnectAsync(a, b);
         await a.HangupAsync();
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
     }
 
     [Theory]
@@ -287,8 +287,8 @@ public class FuzzTests : EngineTestBase
     public async Task 通話中に壊れたパケットを浴びても_通話は続き_切れる(int seed)
     {
         var rng = new Random(seed);
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         await ConnectAsync(a, b);
 
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
@@ -302,11 +302,11 @@ public class FuzzTests : EngineTestBase
         await Task.Delay(200);
 
         // よそから来た（ダイアログの外の）パケットでは、通話は切れない。
-        Assert.Equal(ExtensionState.InCall, a.State);
-        Assert.Equal(ExtensionState.InCall, b.State);
+        Assert.Equal(CallState.InCall, a.State);
+        Assert.Equal(CallState.InCall, b.State);
 
         await a.HangupAsync();
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
         await SettleAsync(a, b);
         await ConnectAsync(a, b);
     }
@@ -314,8 +314,8 @@ public class FuzzTests : EngineTestBase
     [Fact]
     public async Task 端の大きさのパケットを受けても_落ちない()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var from = ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
         var target = new IPEndPoint(IPAddress.Loopback, b.Port);
@@ -360,13 +360,13 @@ public class FuzzTests : EngineTestBase
     public async Task 正しい_INVITE_を外から送ると_鳴り_断れる()
     {
         // ファズの元にしている INVITE が、本当に受け付けられる形であることの確認。
-        var b = Engine.AddExtension("102");
+        var b = Engine.AddPhone("102");
         using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var from = ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
         var invite = Encoding.UTF8.GetBytes(ValidInvite(new Random(1), b.Port, from));
         await socket.SendAsync(invite, invite.Length, new IPEndPoint(IPAddress.Loopback, b.Port));
 
-        await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
+        await b.WaitForStateAsync(CallState.RingingIn, Wait);
         Assert.Contains("fuzz", b.RemoteParty);
 
         var replies = new List<string>();
@@ -378,7 +378,7 @@ public class FuzzTests : EngineTestBase
             replies.Add(Encoding.UTF8.GetString(r.Buffer));
         }
         Assert.Contains(replies, r => r.StartsWith("SIP/2.0 180"));
-        Assert.Equal(ExtensionState.Idle, b.State);
+        Assert.Equal(CallState.Idle, b.State);
     }
 
     // ---- 作る道具 ----

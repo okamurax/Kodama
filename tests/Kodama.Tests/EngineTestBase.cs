@@ -27,7 +27,7 @@ public abstract class EngineTestBase : IAsyncLifetime
         Output.WriteLine($"== 起きたこと（{events.Count} 件。終わりの {Max} 件まで）");
         foreach (var e in events.Skip(Math.Max(0, events.Count - Max)))
         {
-            Output.WriteLine($"{e.Time:HH:mm:ss.fff} {e.Extension}  {e.Text}");
+            Output.WriteLine($"{e.Time:HH:mm:ss.fff} {e.Phone}  {e.Text}");
         }
         var trace = Engine.SipTrace;
         Output.WriteLine($"== SIP（{trace.Count} 件。終わりの {Max} 件まで）");
@@ -45,30 +45,30 @@ public abstract class EngineTestBase : IAsyncLifetime
     }
 
     /// <summary>a から b にかけて、b が出て、両方が通話中になるまで進める。</summary>
-    protected static async Task ConnectAsync(Extension a, Extension b)
+    protected static async Task ConnectAsync(Phone a, Phone b)
     {
         var dial = a.Dial(b.Number);
-        await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
+        await b.WaitForStateAsync(CallState.RingingIn, Wait);
         await b.AnswerAsync();
         Assert.True(await dial.WaitAsync(Wait));
-        await a.WaitForStateAsync(ExtensionState.InCall, Wait);
-        await b.WaitForStateAsync(ExtensionState.InCall, Wait);
+        await a.WaitForStateAsync(CallState.InCall, Wait);
+        await b.WaitForStateAsync(CallState.InCall, Wait);
     }
 
     /// <summary>
-    /// どの内線も待ち受けに戻し、しばらく待ち受けのままでいることを確かめる
+    /// どの電話機も待ち受けに戻し、しばらく待ち受けのままでいることを確かめる
     /// （遅れて届いた着信が残っていれば、それも断る）。
     /// </summary>
-    protected static async Task SettleAsync(params Extension[] extensions)
+    protected static async Task SettleAsync(params Phone[] phones)
     {
         var deadline = DateTime.UtcNow + Wait;
         var quietSince = DateTime.UtcNow;
         while (true)
         {
             var busy = false;
-            foreach (var e in extensions)
+            foreach (var e in phones)
             {
-                if (e.State != ExtensionState.Idle)
+                if (e.State != CallState.Idle)
                 {
                     busy = true;
                     await e.HangupAsync();
@@ -83,7 +83,7 @@ public abstract class EngineTestBase : IAsyncLifetime
                 return;
             }
             Assert.True(DateTime.UtcNow < deadline,
-                "内線が待ち受けに戻らない: " + string.Join(", ", extensions.Select(e => $"{e.Number}={e.State}")));
+                "電話機が待ち受けに戻らない: " + string.Join(", ", phones.Select(e => $"{e.Number}={e.State}")));
             await Task.Delay(20);
         }
     }

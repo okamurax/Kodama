@@ -9,14 +9,14 @@ if (Console.IsInputRedirected)
     Console.InputEncoding = utf8;
 }
 
-// SIPSorcery は、答えを待つ間スレッドを止める所がある（登録など）。内線が多くても詰まらないよう、スレッドの下限を上げておく。
+// SIPSorcery は、答えを待つ間スレッドを止める所がある（登録など）。電話機が多くても詰まらないよう、スレッドの下限を上げておく。
 ThreadPool.GetMinThreads(out var minWorker, out var minIo);
 ThreadPool.SetMinThreads(Math.Max(minWorker, 64), Math.Max(minIo, 64));
 
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
-    // Ctrl+C。動いているコマンドをやめて、内線を片付けてから終わる。
+    // Ctrl+C。動いているコマンドをやめて、電話機を片付けてから終わる。
     e.Cancel = true;
     stop.Cancel();
 };

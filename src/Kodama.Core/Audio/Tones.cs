@@ -1,7 +1,7 @@
 namespace Kodama.Core.Audio;
 
 /// <summary>
-/// 識別トーン。内線ごとに違う高さの音を送り、受けた側でどの高さかを当てることで、
+/// 識別トーン。電話機ごとに違う高さの音を送り、受けた側でどの高さかを当てることで、
 /// 「誰の音が届いているか」を確かめる。
 /// </summary>
 public static class Tones
@@ -27,8 +27,8 @@ public static class Tones
     public static bool IsValid(int hz) => Table.Contains(hz);
 
     /// <summary>
-    /// 保留音の高さ（Hz）。通話を保留にしている内線は、識別トーンの代わりにこれを送る。
-    /// 内線の識別トーンには使えない。
+    /// 保留音の高さ（Hz）。通話を保留にしている電話機は、識別トーンの代わりにこれを送る。
+    /// 電話機の識別トーンには使えない。
     /// </summary>
     public const int HoldHz = 3300;
 

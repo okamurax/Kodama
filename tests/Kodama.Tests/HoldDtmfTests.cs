@@ -7,10 +7,10 @@ namespace Kodama.Tests;
 /// <summary>保留・解除と、DTMF（プッシュ信号）の送り受け。</summary>
 public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
 {
-    private async Task<(Extension A, Extension B)> CallAsync()
+    private async Task<(Phone A, Phone B)> CallAsync()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         await ConnectAsync(a, b);
         await a.WaitToHearAsync(b, Wait);
         await b.WaitToHearAsync(a, Wait);
@@ -26,8 +26,8 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
 
         await a.HoldAsync();
 
-        Assert.Equal(ExtensionState.Holding, a.State);
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        Assert.Equal(CallState.Holding, a.State);
+        await b.WaitForStateAsync(CallState.Held, Wait);
         await b.WaitForToneAsync(Tones.HoldHz, Wait);
         await a.WaitForToneAsync(null, Wait);
         Assert.Equal(Tones.HoldHz, a.Audio!.SendingToneHz);
@@ -39,13 +39,13 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     {
         var (a, b) = await CallAsync();
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
         await b.WaitForToneAsync(Tones.HoldHz, Wait);
 
         await a.ResumeAsync();
 
-        Assert.Equal(ExtensionState.InCall, a.State);
-        await b.WaitForStateAsync(ExtensionState.InCall, Wait);
+        Assert.Equal(CallState.InCall, a.State);
+        await b.WaitForStateAsync(CallState.InCall, Wait);
         await a.WaitToHearAsync(b, Wait);
         await b.WaitToHearAsync(a, Wait);
         Assert.Equal(a.ToneHz, a.Audio!.SendingToneHz);
@@ -58,10 +58,10 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         var (a, b) = await CallAsync();
 
         await b.HoldAsync();
-        await a.WaitForStateAsync(ExtensionState.Held, Wait);
+        await a.WaitForStateAsync(CallState.Held, Wait);
         await a.WaitForToneAsync(Tones.HoldHz, Wait);
         await b.ResumeAsync();
-        await a.WaitForStateAsync(ExtensionState.InCall, Wait);
+        await a.WaitForStateAsync(CallState.InCall, Wait);
         await a.WaitToHearAsync(b, Wait);
         await b.WaitToHearAsync(a, Wait);
     }
@@ -74,10 +74,10 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         {
             var (holder, other) = i % 2 == 0 ? (a, b) : (b, a);
             await holder.HoldAsync();
-            await other.WaitForStateAsync(ExtensionState.Held, Wait);
+            await other.WaitForStateAsync(CallState.Held, Wait);
             await other.WaitForToneAsync(Tones.HoldHz, Wait);
             await holder.ResumeAsync();
-            await other.WaitForStateAsync(ExtensionState.InCall, Wait);
+            await other.WaitForStateAsync(CallState.InCall, Wait);
             await a.WaitToHearAsync(b, Wait);
             await b.WaitToHearAsync(a, Wait);
         }
@@ -91,19 +91,19 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         var (a, b) = await CallAsync();
 
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
         var sip = Engine.SipTrace.Count;
         await a.HoldAsync();
         await Task.Delay(200);
-        Assert.Equal(ExtensionState.Holding, a.State);
+        Assert.Equal(CallState.Holding, a.State);
         Assert.DoesNotContain(Engine.SipTrace.Skip(sip), t => t.Summary.StartsWith("INVITE"));
 
         await a.ResumeAsync();
-        await b.WaitForStateAsync(ExtensionState.InCall, Wait);
+        await b.WaitForStateAsync(CallState.InCall, Wait);
         sip = Engine.SipTrace.Count;
         await a.ResumeAsync();
         await Task.Delay(200);
-        Assert.Equal(ExtensionState.InCall, a.State);
+        Assert.Equal(CallState.InCall, a.State);
         Assert.DoesNotContain(Engine.SipTrace.Skip(sip), t => t.Summary.StartsWith("INVITE"));
     }
 
@@ -112,8 +112,8 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     {
         var (a, b) = await CallAsync();
         await a.ResumeAsync();
-        Assert.Equal(ExtensionState.InCall, a.State);
-        Assert.Equal(ExtensionState.InCall, b.State);
+        Assert.Equal(CallState.InCall, a.State);
+        Assert.Equal(CallState.InCall, b.State);
     }
 
     [Fact]
@@ -121,13 +121,13 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     {
         var (a, b) = await CallAsync();
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
 
         await b.ResumeAsync();
         await Task.Delay(300);
 
-        Assert.Equal(ExtensionState.Holding, a.State);
-        Assert.Equal(ExtensionState.Held, b.State);
+        Assert.Equal(CallState.Holding, a.State);
+        Assert.Equal(CallState.Held, b.State);
     }
 
     [Theory]
@@ -137,12 +137,12 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     {
         var (a, b) = await CallAsync();
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
 
         await (holderHangsUp ? a : b).HangupAsync();
 
-        await a.WaitForStateAsync(ExtensionState.Idle, Wait);
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await a.WaitForStateAsync(CallState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
         Assert.Equal(holderHangsUp ? "自分で切った" : "相手が切った", a.LastEndReason);
         Assert.Equal(holderHangsUp ? "相手が切った" : "自分で切った", b.LastEndReason);
     }
@@ -152,51 +152,51 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     {
         var (a, b) = await CallAsync();
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
         await a.HangupAsync();
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
 
         await ConnectAsync(b, a);
 
-        Assert.Equal(ExtensionState.InCall, a.State);
-        Assert.Equal(ExtensionState.InCall, b.State);
+        Assert.Equal(CallState.InCall, a.State);
+        Assert.Equal(CallState.InCall, b.State);
         await a.WaitToHearAsync(b, Wait);
         await b.WaitToHearAsync(a, Wait);
     }
 
     [Fact]
-    public async Task 保留中の内線への着信は_話し中で断る()
+    public async Task 保留中の電話機への着信は_話し中で断る()
     {
         var (a, b) = await CallAsync();
-        var c = Engine.AddExtension("103");
+        var c = Engine.AddPhone("103");
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
 
         Assert.False(await c.Dial("101").WaitAsync(Wait));
         Assert.Contains("486", c.LastEndReason);
         Assert.False(await c.Dial("102").WaitAsync(Wait));
         Assert.Contains("486", c.LastEndReason);
-        Assert.Equal(ExtensionState.Holding, a.State);
-        Assert.Equal(ExtensionState.Held, b.State);
+        Assert.Equal(CallState.Holding, a.State);
+        Assert.Equal(CallState.Held, b.State);
     }
 
     [Fact]
     public async Task つながっていなければ_保留にも解除にもできない()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         await Assert.ThrowsAsync<InvalidOperationException>(() => a.HoldAsync());
         await Assert.ThrowsAsync<InvalidOperationException>(() => a.ResumeAsync());
 
         var dial = a.Dial("102");
-        await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
+        await b.WaitForStateAsync(CallState.RingingIn, Wait);
         await Assert.ThrowsAsync<InvalidOperationException>(() => a.HoldAsync());
         await Assert.ThrowsAsync<InvalidOperationException>(() => b.HoldAsync());
         await Assert.ThrowsAsync<InvalidOperationException>(() => b.ResumeAsync());
 
         await a.HangupAsync();
         Assert.False(await dial.WaitAsync(Wait));
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
         await Assert.ThrowsAsync<InvalidOperationException>(() => a.HoldAsync());
     }
 
@@ -218,10 +218,10 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
 
         await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => a.HoldAsync())));
 
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
         await Task.Delay(200);
-        Assert.Equal(1, Engine.SipTrace.Skip(sip).Count(t => t.Extension == "101" && t.Sent && t.Summary.StartsWith("INVITE")));
-        Assert.Equal(ExtensionState.Holding, a.State);
+        Assert.Equal(1, Engine.SipTrace.Skip(sip).Count(t => t.Phone == "101" && t.Sent && t.Summary.StartsWith("INVITE")));
+        Assert.Equal(CallState.Holding, a.State);
     }
 
     [Fact]
@@ -233,9 +233,9 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         b.StateChanged += (_, from, to) => { lock (seen) { seen.Add($"b:{from}>{to}"); } };
 
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
         await a.ResumeAsync();
-        await b.WaitForStateAsync(ExtensionState.InCall, Wait);
+        await b.WaitForStateAsync(CallState.InCall, Wait);
         await Task.Delay(100);
 
         lock (seen)
@@ -251,23 +251,23 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         var (a, b) = await CallAsync();
 
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
         await b.HoldAsync();
-        Assert.Equal(ExtensionState.Holding, b.State);
+        Assert.Equal(CallState.Holding, b.State);
         await Task.Delay(300);
-        Assert.Equal(ExtensionState.Holding, a.State);
+        Assert.Equal(CallState.Holding, a.State);
 
         await a.ResumeAsync();
         // a は解いたが、b がまだ保留にしている。
-        await a.WaitForStateAsync(ExtensionState.Held, Wait);
+        await a.WaitForStateAsync(CallState.Held, Wait);
         await Task.Delay(300);
-        Assert.Equal(ExtensionState.Held, a.State);
-        Assert.Equal(ExtensionState.Holding, b.State);
+        Assert.Equal(CallState.Held, a.State);
+        Assert.Equal(CallState.Holding, b.State);
         await a.WaitForToneAsync(Tones.HoldHz, Wait);
 
         await b.ResumeAsync();
-        await a.WaitForStateAsync(ExtensionState.InCall, Wait);
-        await b.WaitForStateAsync(ExtensionState.InCall, Wait);
+        await a.WaitForStateAsync(CallState.InCall, Wait);
+        await b.WaitForStateAsync(CallState.InCall, Wait);
         await a.WaitToHearAsync(b, Wait);
         await b.WaitToHearAsync(a, Wait);
     }
@@ -280,8 +280,8 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         {
             await Task.WhenAll(Task.Run(() => a.HoldAsync()), Task.Run(() => b.HoldAsync()));
             await Task.Delay(150);
-            Assert.Equal(ExtensionState.Holding, a.State);
-            Assert.Equal(ExtensionState.Holding, b.State);
+            Assert.Equal(CallState.Holding, a.State);
+            Assert.Equal(CallState.Holding, b.State);
             await Task.WhenAll(Task.Run(() => a.ResumeAsync()), Task.Run(() => b.ResumeAsync()));
             await Task.Delay(150);
         }
@@ -384,7 +384,7 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         await a.SendDtmfAsync("99");
         await b.WaitForDtmfAsync("99", Wait);
         await a.HangupAsync();
-        await b.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
         Assert.Equal("99", b.ReceivedDtmf);
 
         await ConnectAsync(a, b);
@@ -409,7 +409,7 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     public async Task DTMF_に使えない字は_送る前に断る(string digits)
     {
         var (a, b) = await CallAsync();
-        Assert.False(Extension.IsValidDtmf(digits));
+        Assert.False(Phone.IsValidDtmf(digits));
         await Assert.ThrowsAsync<ArgumentException>(() => a.SendDtmfAsync(digits));
         await Assert.ThrowsAsync<ArgumentException>(() => a.WaitForDtmfAsync(digits, TimeSpan.Zero));
         await Task.Delay(100);
@@ -419,12 +419,12 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task DTMF_の長さは_64_字まで()
     {
-        Assert.True(Extension.IsValidDtmf(new string('1', Extension.MaxDtmfLength)));
-        Assert.False(Extension.IsValidDtmf(new string('1', Extension.MaxDtmfLength + 1)));
-        Assert.False(Extension.IsValidDtmf(null));
+        Assert.True(Phone.IsValidDtmf(new string('1', Phone.MaxDtmfLength)));
+        Assert.False(Phone.IsValidDtmf(new string('1', Phone.MaxDtmfLength + 1)));
+        Assert.False(Phone.IsValidDtmf(null));
 
         var (a, _) = await CallAsync();
-        await Assert.ThrowsAsync<ArgumentException>(() => a.SendDtmfAsync(new string('1', Extension.MaxDtmfLength + 1)));
+        await Assert.ThrowsAsync<ArgumentException>(() => a.SendDtmfAsync(new string('1', Phone.MaxDtmfLength + 1)));
         await Assert.ThrowsAsync<ArgumentNullException>(() => a.SendDtmfAsync(null!));
         await Assert.ThrowsAsync<ArgumentNullException>(() => a.WaitForDtmfAsync(null!, Wait));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => a.WaitForDtmfAsync("1", TimeSpan.FromSeconds(-1)));
@@ -433,12 +433,12 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task つながっていなければ_DTMF_は送れない()
     {
-        var a = Engine.AddExtension("101");
-        var b = Engine.AddExtension("102");
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
         await Assert.ThrowsAsync<InvalidOperationException>(() => a.SendDtmfAsync("1"));
 
         var dial = a.Dial("102");
-        await b.WaitForStateAsync(ExtensionState.RingingIn, Wait);
+        await b.WaitForStateAsync(CallState.RingingIn, Wait);
         await Assert.ThrowsAsync<InvalidOperationException>(() => a.SendDtmfAsync("1"));
         await Assert.ThrowsAsync<InvalidOperationException>(() => b.SendDtmfAsync("1"));
         await a.HangupAsync();
@@ -450,12 +450,12 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     {
         var (a, b) = await CallAsync();
 
-        var sending = a.SendDtmfAsync(new string('7', Extension.MaxDtmfLength));
+        var sending = a.SendDtmfAsync(new string('7', Phone.MaxDtmfLength));
         await b.WaitForDtmfAsync("7", Wait);
         await b.HangupAsync();
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => sending.WaitAsync(Wait));
-        await a.WaitForStateAsync(ExtensionState.Idle, Wait);
+        await a.WaitForStateAsync(CallState.Idle, Wait);
         // そのあとも普通に通話できる。
         await ConnectAsync(a, b);
         await a.SendDtmfAsync("1");
@@ -468,12 +468,12 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
         var (a, b) = await CallAsync();
         using var cancel = new CancellationTokenSource();
 
-        var sending = a.SendDtmfAsync(new string('3', Extension.MaxDtmfLength), cancel.Token);
+        var sending = a.SendDtmfAsync(new string('3', Phone.MaxDtmfLength), cancel.Token);
         await b.WaitForDtmfAsync("3", Wait);
         cancel.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending.WaitAsync(Wait));
-        Assert.Equal(ExtensionState.InCall, a.State);
+        Assert.Equal(CallState.InCall, a.State);
         // やめたあとも、送れる。
         await a.SendDtmfAsync("#");
         await b.WaitForDtmfAsync("#", Wait);
@@ -496,7 +496,7 @@ public class HoldDtmfTests(ITestOutputHelper output) : EngineTestBase(output)
     {
         var (a, b) = await CallAsync();
         await a.HoldAsync();
-        await b.WaitForStateAsync(ExtensionState.Held, Wait);
+        await b.WaitForStateAsync(CallState.Held, Wait);
 
         await a.SendDtmfAsync("42");
 

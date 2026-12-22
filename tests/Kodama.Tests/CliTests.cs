@@ -49,37 +49,37 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task コマンドで_通話して_切る()
     {
-        Assert.Equal("101", (await OkAsync("add_extension 101")).GetProperty("number").GetString());
-        Assert.Equal(2, (await OkAsync("add_extension number=102 lines=2")).GetProperty("lines").GetArrayLength());
+        Assert.Equal("101", (await OkAsync("add_phone 101")).GetProperty("number").GetString());
+        Assert.Equal(2, (await OkAsync("add_phone number=102 lines=2")).GetProperty("lines").GetArrayLength());
         Assert.Equal("in_progress", (await OkAsync("dial 101 102")).GetProperty("result").GetString());
         Assert.True((await OkAsync("wait_for_state 102 RingingIn")).GetProperty("reached").GetBoolean());
         Assert.Equal("InCall", (await OkAsync("answer 102")).GetProperty("state").GetString());
-        Assert.True((await OkAsync("wait_for_tone 101 fromExtension=102")).GetProperty("reached").GetBoolean());
+        Assert.True((await OkAsync("wait_for_tone 101 fromPhone=102")).GetProperty("reached").GetBoolean());
         Assert.True((await OkAsync("wait_for_tone 102 hz=500 timeoutSeconds=5")).GetProperty("reached").GetBoolean());
         Assert.Equal("1#", (await OkAsync("send_dtmf 101 1#")).GetProperty("sent").GetString());
-        Assert.True((await OkAsync("wait_for_dtmf extension=102 digits=1#")).GetProperty("reached").GetBoolean());
+        Assert.True((await OkAsync("wait_for_dtmf phone=102 digits=1#")).GetProperty("reached").GetBoolean());
         Assert.Equal("Idle", (await OkAsync("hangup 101")).GetProperty("state").GetString());
         Assert.True((await OkAsync("wait_for_state 102 \"Idle, InCall\" 1 5")).GetProperty("reached").GetBoolean());
         Assert.True((await OkAsync("get_events contains=発信 last=5")).GetProperty("total").GetInt32() >= 1);
     }
 
     [Theory]
-    [InlineData("list_extensions")]
-    [InlineData("LIST_EXTENSIONS")]
-    [InlineData("listextensions")]
-    [InlineData("   list_extensions   ")]
-    [InlineData("\tlist_extensions\t")]
+    [InlineData("list_phones")]
+    [InlineData("LIST_PHONES")]
+    [InlineData("listphones")]
+    [InlineData("   list_phones   ")]
+    [InlineData("\tlist_phones\t")]
     public async Task コマンドの名前は_大文字小文字と下線を問わない(string line)
     {
-        Assert.Equal(0, (await OkAsync(line)).GetProperty("extensions").GetArrayLength());
+        Assert.Equal(0, (await OkAsync(line)).GetProperty("phones").GetArrayLength());
     }
 
     [Theory]
-    [InlineData("add_extension 101 2 0")]
-    [InlineData("add_extension 101 lines=2")]
-    [InlineData("add_extension lines=2 101")]
-    [InlineData("add_extension LINES=2 number=101 port=0")]
-    [InlineData("add_extension \"101\" \"2\"")]
+    [InlineData("add_phone 101 2 0")]
+    [InlineData("add_phone 101 lines=2")]
+    [InlineData("add_phone lines=2 101")]
+    [InlineData("add_phone LINES=2 number=101 port=0")]
+    [InlineData("add_phone \"101\" \"2\"")]
     public async Task 引数は_順に並べても_名前で書いてもよい(string line)
     {
         var ext = await OkAsync(line);
@@ -92,32 +92,32 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("# 注釈")]
-    [InlineData("   # add_extension 101")]
+    [InlineData("   # add_phone 101")]
     public async Task 空の行と注釈は_何もしない(string? line)
     {
         var (ok, lines) = await RunAsync(line);
         Assert.True(ok);
         Assert.Empty(lines);
-        Assert.Empty(Engine.Extensions);
+        Assert.Empty(Engine.Phones);
     }
 
     [Fact]
     public async Task 書き方の誤りは_わけと書き方を返す()
     {
-        await OkAsync("add_extension 101");
+        await OkAsync("add_phone 101");
 
         Assert.Contains("help", await FailAsync("nope 101"));
         Assert.Contains("引数 destination がありません", await FailAsync("dial 101"));
-        Assert.Contains("dial extension destination [line=1] [waitSeconds=0]", await FailAsync("dial"));
+        Assert.Contains("dial phone destination [line=1] [waitSeconds=0]", await FailAsync("dial"));
         Assert.Contains("引数が多すぎます", await FailAsync("hangup 101 1 2"));
-        Assert.Contains("引数 extension が 2 回", await FailAsync("hangup extension=101 extension=101"));
+        Assert.Contains("引数 phone が 2 回", await FailAsync("hangup phone=101 phone=101"));
         Assert.Contains("整数", await FailAsync("hangup 101 line=one"));
         Assert.Contains("整数", await FailAsync("hangup 101 1.5"));
         Assert.Contains("整数", await FailAsync("hangup 101 99999999999"));
         Assert.Contains("数", await FailAsync("wait_for_state 101 Idle timeoutSeconds=soon"));
         Assert.Contains("true か false", await FailAsync("get_sip_trace full=maybe"));
-        Assert.Contains("閉じていません", await FailAsync("add_extension \"102"));
-        Assert.Contains("長すぎます", await FailAsync("add_extension " + new string('1', CommandRunner.MaxLineLength)));
+        Assert.Contains("閉じていません", await FailAsync("add_phone \"102"));
+        Assert.Contains("長すぎます", await FailAsync("add_phone " + new string('1', CommandRunner.MaxLineLength)));
         Assert.Contains("sleep", await FailAsync("sleep"));
         Assert.Contains("sleep", await FailAsync("sleep -1"));
         Assert.Contains("sleep", await FailAsync("sleep 61"));
@@ -125,17 +125,17 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         Assert.Contains("sleep", await FailAsync("sleep 1 2"));
         Assert.Contains("ありません", await FailAsync("help nope"));
         // 道具が断ったわけも、そのまま届く。
-        Assert.Contains("内線 999 はありません", await FailAsync("hangup 999"));
-        Assert.Contains("回線は 1〜1", await FailAsync("hangup 101 2"));
+        Assert.Contains("電話機 999 はありません", await FailAsync("hangup 999"));
+        Assert.Contains("通話は 1〜1", await FailAsync("hangup 101 2"));
         Assert.Contains("0〜60", await FailAsync("wait_for_state 101 Idle 1 NaN"));
         // 誤りのあとも、何も足されていない。
-        Assert.Single(Engine.Extensions);
+        Assert.Single(Engine.Phones);
     }
 
     [Fact]
     public async Task 名前でない_イコール付きの字は_値として順に当てる()
     {
-        await OkAsync("add_extension 101");
+        await OkAsync("add_phone 101");
         // 「a=b」は引数の名前ではないので、destination の値になる（発信先として読めずに断られる）。
         var error = await FailAsync("dial 101 a=b");
         Assert.DoesNotContain("引数", error);
@@ -150,7 +150,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         {
             Assert.Contains(lines, l => l.TrimStart().StartsWith(name));
         }
-        Assert.Equal(20, CommandRunner.Commands.Count);
+        Assert.Equal(23, CommandRunner.Commands.Count);
 
         foreach (var name in CommandRunner.Commands.Where(c => c is not ("help" or "sleep")))
         {
@@ -205,7 +205,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     public async Task c_で並べたコマンドを順に動かし_全部うまくいけば_0()
     {
         var (code, stdout, stderr) = await AppAsync("",
-            "-c", "add_extension 101; add_extension 102; dial 101 102; wait_for_state 102 RingingIn; answer 102; wait_for_tone 101 fromExtension=102; hangup 101");
+            "-c", "add_phone 101; add_phone 102; dial 101 102; wait_for_state 102 RingingIn; answer 102; wait_for_tone 101 fromPhone=102; hangup 101");
         Assert.Equal(0, code);
         Assert.Equal("", stderr);
         var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -217,7 +217,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task 失敗したら_そこで止まって_1_を返す()
     {
-        var (code, stdout, _) = await AppAsync("", "-c", "add_extension 101; hold 101; add_extension 102");
+        var (code, stdout, _) = await AppAsync("", "-c", "add_phone 101; hold 101; add_phone 102");
         Assert.Equal(1, code);
         var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(2, lines.Length);
@@ -227,21 +227,21 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task keep_going_なら_失敗のあとも続けて_1_を返す()
     {
-        var (code, stdout, _) = await AppAsync("", "--keep-going", "-c", "add_extension 101; hold 101; add_extension 102; list_extensions");
+        var (code, stdout, _) = await AppAsync("", "--keep-going", "-c", "add_phone 101; hold 101; add_phone 102; list_phones");
         Assert.Equal(1, code);
         var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(4, lines.Length);
-        Assert.Equal(2, JsonDocument.Parse(lines[3]).RootElement.GetProperty("extensions").GetArrayLength());
+        Assert.Equal(2, JsonDocument.Parse(lines[3]).RootElement.GetProperty("phones").GetArrayLength());
     }
 
     [Fact]
     public async Task 標準入力から読み_quit_で終わる()
     {
-        var (code, stdout, _) = await AppAsync("# 注釈\n\nadd_extension 101\r\nlist_extensions\nQUIT\nadd_extension 102\n");
+        var (code, stdout, _) = await AppAsync("# 注釈\n\nadd_phone 101\r\nlist_phones\nQUIT\nadd_phone 102\n");
         Assert.Equal(0, code);
         var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(2, lines.Length);
-        Assert.Equal(1, JsonDocument.Parse(lines[1]).RootElement.GetProperty("extensions").GetArrayLength());
+        Assert.Equal(1, JsonDocument.Parse(lines[1]).RootElement.GetProperty("phones").GetArrayLength());
         // 何も書かれていなければ、何もせず 0。
         Assert.Equal((0, "", ""), await AppAsync(""));
     }
@@ -250,7 +250,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     public async Task 対話のときは_入力を促し_失敗しても続ける()
     {
         var o = new StringWriter();
-        var code = await CliApp.RunAsync([], new StringReader("nope\nadd_extension 101\nexit\n"), o, new StringWriter(), interactive: true)
+        var code = await CliApp.RunAsync([], new StringReader("nope\nadd_phone 101\nexit\n"), o, new StringWriter(), interactive: true)
             .WaitAsync(Wait);
         Assert.Equal(1, code);
         Assert.Equal(3, o.ToString().Split(new[] { "kodama> " }, StringSplitOptions.None).Length - 1);
@@ -263,7 +263,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         var path = Path.Combine(Path.GetTempPath(), $"kodama-cli-{Guid.NewGuid():N}.txt");
         try
         {
-            File.WriteAllText(path, "# 内線を 2 台\nadd_extension 101\nadd_extension 102\nlist_extensions\n", new UTF8Encoding(false));
+            File.WriteAllText(path, "# 電話機を 2 台\nadd_phone 101\nadd_phone 102\nlist_phones\n", new UTF8Encoding(false));
             var (code, stdout, _) = await AppAsync("", "-f", path);
             Assert.Equal(0, code);
             Assert.Equal(3, stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
@@ -285,11 +285,11 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     [InlineData("--bind", "not-an-address")]
     [InlineData("-c", "help", "-c", "help")]
     [InlineData("-c", "help", "-f", "x.txt")]
-    [InlineData("list_extensions")]
+    [InlineData("list_phones")]
     [InlineData("")]
     public async Task 分からない引数は_使い方を出して_2(params string[] args)
     {
-        var (code, stdout, stderr) = await AppAsync("add_extension 101\n", args);
+        var (code, stdout, stderr) = await AppAsync("add_phone 101\n", args);
         Assert.Equal(2, code);
         Assert.Equal("", stdout);
         Assert.Contains("使い方: kodama", stderr);
@@ -309,7 +309,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task bind_で_待ち受けるアドレスを決める()
     {
-        var (code, stdout, _) = await AppAsync("", "--bind", "127.0.0.1", "-c", "add_extension 101");
+        var (code, stdout, _) = await AppAsync("", "--bind", "127.0.0.1", "-c", "add_phone 101");
         Assert.Equal(0, code);
         Assert.Contains("sip:101@127.0.0.1:", stdout);
     }
@@ -331,8 +331,8 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
             using (var input = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)))
             {
                 await input.WriteAsync(
-                    "add_extension 101\nadd_extension 102\ndial 101 102\nwait_for_state 102 RingingIn\nanswer 102\n" +
-                    "wait_for_tone 102 fromExtension=101\nget_events contains=応答\nhold 999\nlist_extensions\n");
+                    "add_phone 101\nadd_phone 102\ndial 101 102\nwait_for_state 102 RingingIn\nanswer 102\n" +
+                    "wait_for_tone 102 fromPhone=101\nget_events contains=応答\nhold 999\nlist_phones\n");
             }
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
         }
@@ -346,12 +346,12 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         var lines = (await stdout).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Output.WriteLine(await stdout);
         Output.WriteLine(await stderr);
-        // hold 999 で失敗して止まる（その次の list_extensions は動かない）。
+        // hold 999 で失敗して止まる（その次の list_phones は動かない）。
         Assert.Equal(1, process.ExitCode);
         Assert.Equal(8, lines.Length);
         Assert.True(JsonDocument.Parse(lines[5]).RootElement.GetProperty("reached").GetBoolean());
         // 日本語が、化けずに UTF-8 で出る。
-        Assert.Contains("内線 999 はありません", JsonDocument.Parse(lines[7]).RootElement.GetProperty("error").GetString());
+        Assert.Contains("電話機 999 はありません", JsonDocument.Parse(lines[7]).RootElement.GetProperty("error").GetString());
         Assert.Equal("", await stderr);
     }
 
@@ -362,13 +362,13 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
     public async Task でたらめな行は_どれも_結果か_error_の_1_行になる(int seed)
     {
         var rng = new Random(seed);
-        await OkAsync("add_extension 101 2");
-        await OkAsync("add_extension 102");
+        await OkAsync("add_phone 101 2");
+        await OkAsync("add_phone 102");
         string[] words =
         [
             "101", "102", "999", "1", "2", "0", "-1", "0.1", "NaN", "1e308", "Idle", "InCall", "true", "false", "#", "*", "12#",
-            "line=1", "line=2", "line=x", "extension=101", "extension=", "=", "==", "a=b", "timeoutSeconds=0.1", "waitSeconds=0",
-            "hz=500", "fromExtension=102", "last=3", "full=true", "\"", "\"a b\"", "\\", ";", "　", "発信", "sip:101@127.0.0.1:1",
+            "line=1", "line=2", "line=x", "phone=101", "phone=", "=", "==", "a=b", "timeoutSeconds=0.1", "waitSeconds=0",
+            "hz=500", "fromPhone=102", "last=3", "full=true", "\"", "\"a b\"", "\\", ";", "　", "発信", "sip:101@127.0.0.1:1",
         ];
         string[] names = [.. CommandRunner.Commands.Where(c => c != "sleep"), "nope", "", "HELP", "dial;", "\"dial\""];
 
@@ -401,7 +401,7 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         }
 
         // そのあとも、普通に通話できる。
-        foreach (var l in Engine.Extensions.SelectMany(e => e.Lines))
+        foreach (var l in Engine.Phones.SelectMany(e => e.Lines))
         {
             await l.HangupAsync();
         }
@@ -410,6 +410,6 @@ public class CliTests(ITestOutputHelper output) : EngineTestBase(output)
         await OkAsync("dial 101 102");
         Assert.True((await OkAsync("wait_for_state 102 RingingIn")).GetProperty("reached").GetBoolean());
         await OkAsync("answer 102");
-        Assert.True((await OkAsync("wait_for_tone 101 fromExtension=102")).GetProperty("reached").GetBoolean());
+        Assert.True((await OkAsync("wait_for_tone 101 fromPhone=102")).GetProperty("reached").GetBoolean());
     }
 }

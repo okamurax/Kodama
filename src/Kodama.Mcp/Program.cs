@@ -25,7 +25,7 @@ for (var i = 0; i < args.Length; i++)
     }
 }
 
-// SIPSorcery は、答えを待つ間スレッドを止める所がある（登録など）。内線が多くても詰まらないよう、スレッドの下限を上げておく。
+// SIPSorcery は、答えを待つ間スレッドを止める所がある（登録など）。電話機が多くても詰まらないよう、スレッドの下限を上げておく。
 ThreadPool.GetMinThreads(out var minWorker, out var minIo);
 ThreadPool.SetMinThreads(Math.Max(minWorker, 64), Math.Max(minIo, 64));
 

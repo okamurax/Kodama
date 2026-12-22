@@ -25,10 +25,10 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     // ---- ふつうの使い方 ----
 
     [Fact]
-    public async Task 内線を足して_かけて_出て_音を確かめて_切る()
+    public async Task 電話機を足して_かけて_出て_音を確かめて_切る()
     {
-        var a = await J(PhoneTools.AddExtension(Engine, "101"));
-        var b = await J(PhoneTools.AddExtension(Engine, "102", lines: 2));
+        var a = await J(PhoneTools.AddPhone(Engine, "101"));
+        var b = await J(PhoneTools.AddPhone(Engine, "102", lines: 2));
         Assert.Equal("101", a.GetProperty("number").GetString());
         Assert.StartsWith("sip:101@127.0.0.1:", a.GetProperty("uri").GetString());
         Assert.Equal(1, a.GetProperty("lines").GetArrayLength());
@@ -38,7 +38,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
 
         await TalkAsync("101", "102");
 
-        var heardA = await J(PhoneTools.WaitForTone(Engine, "101", fromExtension: "102"));
+        var heardA = await J(PhoneTools.WaitForTone(Engine, "101", fromPhone: "102"));
         var heardB = await J(PhoneTools.WaitForTone(Engine, "102", hz: a.GetProperty("tone_hz").GetInt32()));
         Assert.True(heardA.GetProperty("reached").GetBoolean());
         Assert.True(heardB.GetProperty("reached").GetBoolean());
@@ -73,9 +73,9 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task dial_は_待てば_出たか断られたかまで返す()
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
-        await J(PhoneTools.AddExtension(Engine, "102"));
-        await J(PhoneTools.AddExtension(Engine, "103"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "103"));
 
         // 出る。
         var dial = PhoneTools.Dial(Engine, "101", "102", waitSeconds: 10);
@@ -101,7 +101,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task 待つ道具は_時間切れを_エラーにせず_reached_false_で返す()
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
 
         var state = await J(PhoneTools.WaitForState(Engine, "101", "InCall, Held", timeoutSeconds: 0.1));
         Assert.False(state.GetProperty("reached").GetBoolean());
@@ -115,9 +115,9 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task ブラインド転送と取次ぎ転送()
     {
-        await J(PhoneTools.AddExtension(Engine, "101", lines: 2));
-        await J(PhoneTools.AddExtension(Engine, "102"));
-        await J(PhoneTools.AddExtension(Engine, "103"));
+        await J(PhoneTools.AddPhone(Engine, "101", lines: 2));
+        await J(PhoneTools.AddPhone(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "103"));
 
         // ブラインド転送: 101 が、102 を 103 へ。
         await TalkAsync("101", "102");
@@ -127,11 +127,11 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
         await J(PhoneTools.Answer(Engine, "103"));
         var done = await J(PhoneTools.WaitForState(Engine, "101", "Idle"));
         Assert.StartsWith("転送が済んだ", done.GetProperty("status").GetProperty("last_end_reason").GetString());
-        Assert.True((await J(PhoneTools.WaitForTone(Engine, "102", fromExtension: "103"))).GetProperty("reached").GetBoolean());
+        Assert.True((await J(PhoneTools.WaitForTone(Engine, "102", fromPhone: "103"))).GetProperty("reached").GetBoolean());
         await J(PhoneTools.Hangup(Engine, "102"));
         await J(PhoneTools.WaitForState(Engine, "103", "Idle"));
 
-        // 取次ぎ転送: 101 の回線 1（102 を保留）と回線 2（103 と通話）をつなぐ。
+        // 取次ぎ転送: 101 の通話 1（102 を保留）と通話 2（103 と通話）をつなぐ。
         await TalkAsync("101", "102");
         await J(PhoneTools.Hold(Engine, "101", 1));
         await TalkAsync("101", "103", fromLine: 2);
@@ -139,15 +139,15 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
         Assert.True(attended.GetProperty("accepted").GetBoolean());
         Assert.True((await J(PhoneTools.WaitForState(Engine, "101", "Idle", 1))).GetProperty("reached").GetBoolean());
         Assert.True((await J(PhoneTools.WaitForState(Engine, "101", "Idle", 2))).GetProperty("reached").GetBoolean());
-        Assert.True((await J(PhoneTools.WaitForTone(Engine, "102", fromExtension: "103"))).GetProperty("reached").GetBoolean());
-        Assert.True((await J(PhoneTools.WaitForTone(Engine, "103", fromExtension: "102"))).GetProperty("reached").GetBoolean());
+        Assert.True((await J(PhoneTools.WaitForTone(Engine, "102", fromPhone: "103"))).GetProperty("reached").GetBoolean());
+        Assert.True((await J(PhoneTools.WaitForTone(Engine, "103", fromPhone: "102"))).GetProperty("reached").GetBoolean());
     }
 
     [Fact]
     public async Task 記録を読む()
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
-        await J(PhoneTools.AddExtension(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "102"));
         await TalkAsync("101", "102");
         await J(PhoneTools.Hangup(Engine, "101"));
         await J(PhoneTools.WaitForState(Engine, "102", "Idle"));
@@ -156,61 +156,61 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
         Assert.Equal(all.GetProperty("total").GetInt32(), all.GetProperty("events").GetArrayLength());
         Assert.Contains(all.GetProperty("events").EnumerateArray(), e => e.GetProperty("text").GetString()!.StartsWith("発信: "));
 
-        var only = await J(PhoneTools.GetEvents(Engine, extension: "102", last: 2));
+        var only = await J(PhoneTools.GetEvents(Engine, phone: "102", last: 2));
         Assert.Equal(2, only.GetProperty("events").GetArrayLength());
         Assert.True(only.GetProperty("total").GetInt32() > 2);
-        Assert.All(only.GetProperty("events").EnumerateArray(), e => Assert.Equal("102", e.GetProperty("extension").GetString()));
-        Assert.Equal(0, (await J(PhoneTools.GetEvents(Engine, extension: "999"))).GetProperty("total").GetInt32());
+        Assert.All(only.GetProperty("events").EnumerateArray(), e => Assert.Equal("102", e.GetProperty("phone").GetString()));
+        Assert.Equal(0, (await J(PhoneTools.GetEvents(Engine, phone: "999"))).GetProperty("total").GetInt32());
         Assert.Equal(0, (await J(PhoneTools.GetEvents(Engine, contains: "こんな字は無い"))).GetProperty("total").GetInt32());
 
-        var sip = await J(PhoneTools.GetSipTrace(Engine, extension: "101", contains: "invite"));
+        var sip = await J(PhoneTools.GetSipTrace(Engine, phone: "101", contains: "invite"));
         var first = sip.GetProperty("messages")[0];
         Assert.StartsWith("INVITE sip:102@", first.GetProperty("summary").GetString());
         Assert.Equal("sent", first.GetProperty("direction").GetString());
         Assert.Equal(JsonValueKind.Null, first.GetProperty("message").ValueKind);
-        var full = await J(PhoneTools.GetSipTrace(Engine, extension: "101", contains: "INVITE", last: 1, full: true));
+        var full = await J(PhoneTools.GetSipTrace(Engine, phone: "101", contains: "INVITE", last: 1, full: true));
         Assert.Contains("Call-ID:", full.GetProperty("messages")[0].GetProperty("message").GetString());
         Assert.Contains((await J(PhoneTools.GetSipTrace(Engine, contains: "BYE"))).GetProperty("messages").EnumerateArray(),
             m => m.GetProperty("summary").GetString()!.StartsWith("BYE "));
     }
 
     [Fact]
-    public async Task 内線を外すと_通話は切れ_同じ番号でまた足せる()
+    public async Task 電話機を外すと_通話は切れ_同じ番号でまた足せる()
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
-        await J(PhoneTools.AddExtension(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "102"));
         await TalkAsync("101", "102");
 
-        Assert.Equal("101", (await J(PhoneTools.RemoveExtension(Engine, "101"))).GetProperty("removed").GetString());
+        Assert.Equal("101", (await J(PhoneTools.RemovePhone(Engine, "101"))).GetProperty("removed").GetString());
 
         Assert.True((await J(PhoneTools.WaitForState(Engine, "102", "Idle"))).GetProperty("reached").GetBoolean());
-        var list = await J(PhoneTools.ListExtensions(Engine));
-        Assert.Equal(["102"], list.GetProperty("extensions").EnumerateArray().Select(e => e.GetProperty("number").GetString()));
+        var list = await J(PhoneTools.ListPhones(Engine));
+        Assert.Equal(["102"], list.GetProperty("phones").EnumerateArray().Select(e => e.GetProperty("number").GetString()));
         await Assert.ThrowsAsync<McpException>(() => PhoneTools.GetStatus(Engine, "101"));
-        await Assert.ThrowsAsync<McpException>(() => PhoneTools.RemoveExtension(Engine, "101"));
+        await Assert.ThrowsAsync<McpException>(() => PhoneTools.RemovePhone(Engine, "101"));
 
-        await J(PhoneTools.AddExtension(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
         await TalkAsync("102", "101");
     }
 
     // ---- 端の値・おかしな頼み ----
 
     [Fact]
-    public async Task 無い内線は_今ある内線を添えて断る()
+    public async Task 無い電話機は_今ある電話機を添えて断る()
     {
         var none = await Assert.ThrowsAsync<McpException>(() => PhoneTools.GetStatus(Engine, "101"));
-        Assert.Contains("add_extension", none.Message);
+        Assert.Contains("add_phone", none.Message);
 
-        await J(PhoneTools.AddExtension(Engine, "101"));
-        await J(PhoneTools.AddExtension(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "102"));
         var ex = await Assert.ThrowsAsync<McpException>(() => PhoneTools.Dial(Engine, "999", "101"));
-        Assert.Contains("内線 999 はありません", ex.Message);
+        Assert.Contains("電話機 999 はありません", ex.Message);
         Assert.Contains("101・102", ex.Message);
         // 長い番号は、縮めて書く。
         var longName = await Assert.ThrowsAsync<McpException>(() => PhoneTools.Hangup(Engine, new string('9', 5000)));
         Assert.True(longName.Message.Length < 200);
         await Assert.ThrowsAsync<McpException>(() => PhoneTools.Hangup(Engine, null!));
-        await Assert.ThrowsAsync<McpException>(() => PhoneTools.WaitForTone(Engine, "101", fromExtension: "999"));
+        await Assert.ThrowsAsync<McpException>(() => PhoneTools.WaitForTone(Engine, "101", fromPhone: "999"));
     }
 
     [Theory]
@@ -219,9 +219,9 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [InlineData(3)]
     [InlineData(int.MaxValue)]
     [InlineData(int.MinValue)]
-    public async Task 無い回線は断る(int line)
+    public async Task 無い通話は断る(int line)
     {
-        await J(PhoneTools.AddExtension(Engine, "101", lines: 2));
+        await J(PhoneTools.AddPhone(Engine, "101", lines: 2));
         foreach (var call in new Func<Task<string>>[]
         {
             () => PhoneTools.Dial(Engine, "101", "101", line),
@@ -239,7 +239,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
         })
         {
             var ex = await Assert.ThrowsAsync<McpException>(call);
-            Assert.Contains("回線は 1〜2", ex.Message);
+            Assert.Contains("通話は 1〜2", ex.Message);
         }
     }
 
@@ -252,7 +252,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [InlineData(double.MaxValue)]
     public async Task 待つ長さは_0_から_60_秒(double seconds)
     {
-        await J(PhoneTools.AddExtension(Engine, "101", lines: 2));
+        await J(PhoneTools.AddPhone(Engine, "101", lines: 2));
         foreach (var call in new Func<Task<string>>[]
         {
             () => PhoneTools.Dial(Engine, "101", "101", waitSeconds: seconds),
@@ -267,13 +267,13 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
         }
         // 断っただけで、何も始めていない。
         Assert.DoesNotContain(Engine.Events, e => e.Text.StartsWith("発信"));
-        Assert.Equal(ExtensionState.Idle, Engine.Find("101")!.State);
+        Assert.Equal(CallState.Idle, Engine.Find("101")!.State);
     }
 
     [Fact]
     public async Task 待つ長さの端の_0_と_60_は使える()
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
         Assert.True((await J(PhoneTools.WaitForState(Engine, "101", "Idle", timeoutSeconds: 0))).GetProperty("reached").GetBoolean());
         Assert.True((await J(PhoneTools.WaitForState(Engine, "101", "Idle", timeoutSeconds: 60))).GetProperty("reached").GetBoolean());
     }
@@ -290,7 +290,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [InlineData("InCallInCallInCallInCallInCall")]
     public async Task 待つ状態の名前がおかしければ断る(string? states)
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
         var ex = await Assert.ThrowsAsync<McpException>(() => PhoneTools.WaitForState(Engine, "101", states!));
         Assert.Contains("RingingIn", ex.Message);
     }
@@ -309,7 +309,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [Fact]
     public async Task 記録は_多くても_500_件まで返す()
     {
-        var a = Engine.AddExtension("101");
+        var a = Engine.AddPhone("101");
         for (var i = 0; i < 300; i++)
         {
             await Assert.ThrowsAsync<McpException>(() => PhoneTools.Dial(Engine, "101", "nowhere"));
@@ -323,12 +323,12 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     }
 
     [Fact]
-    public async Task トーンを待つ相手は_内線か高さの_片方だけ()
+    public async Task トーンを待つ相手は_電話機か高さの_片方だけ()
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
-        await J(PhoneTools.AddExtension(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "102"));
         await Assert.ThrowsAsync<McpException>(() => PhoneTools.WaitForTone(Engine, "101"));
-        await Assert.ThrowsAsync<McpException>(() => PhoneTools.WaitForTone(Engine, "101", fromExtension: "102", hz: 500));
+        await Assert.ThrowsAsync<McpException>(() => PhoneTools.WaitForTone(Engine, "101", fromPhone: "102", hz: 500));
         // 表に無い高さ。
         foreach (var hz in new[] { 1, 499, 600, 3500, -500, int.MaxValue, int.MinValue })
         {
@@ -344,19 +344,19 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     [InlineData("１２")]
     public async Task おかしな_DTMF_は断る(string? digits)
     {
-        await J(PhoneTools.AddExtension(Engine, "101"));
-        await J(PhoneTools.AddExtension(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "101"));
+        await J(PhoneTools.AddPhone(Engine, "102"));
         await TalkAsync("101", "102");
         await Assert.ThrowsAsync<McpException>(() => PhoneTools.SendDtmf(Engine, "101", digits!));
         await Assert.ThrowsAsync<McpException>(() => PhoneTools.WaitForDtmf(Engine, "101", digits!, timeoutSeconds: 0));
-        await Assert.ThrowsAsync<McpException>(() => PhoneTools.SendDtmf(Engine, "101", new string('1', Extension.MaxDtmfLength + 1)));
+        await Assert.ThrowsAsync<McpException>(() => PhoneTools.SendDtmf(Engine, "101", new string('1', Phone.MaxDtmfLength + 1)));
     }
 
     [Fact]
     public async Task 今の状態でできない頼みは_わけを書いて断る()
     {
-        await J(PhoneTools.AddExtension(Engine, "101", lines: 2));
-        await J(PhoneTools.AddExtension(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "101", lines: 2));
+        await J(PhoneTools.AddPhone(Engine, "102"));
 
         foreach (var call in new Func<Task<string>>[]
         {
@@ -371,14 +371,14 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
             () => PhoneTools.Dial(Engine, "101", null!),
             () => PhoneTools.Dial(Engine, "101", "nowhere"),
             () => PhoneTools.Dial(Engine, "101", new string('1', 5000)),
-            () => PhoneTools.AddExtension(Engine, "101"),
-            () => PhoneTools.AddExtension(Engine, "bad number"),
-            () => PhoneTools.AddExtension(Engine, null!),
-            () => PhoneTools.AddExtension(Engine, "103", lines: 0),
-            () => PhoneTools.AddExtension(Engine, "103", lines: 9),
-            () => PhoneTools.AddExtension(Engine, "103", port: -1),
-            () => PhoneTools.AddExtension(Engine, "103", port: 65536),
-            () => PhoneTools.AddExtension(Engine, "103", port: Engine.Find("101")!.Port),
+            () => PhoneTools.AddPhone(Engine, "101"),
+            () => PhoneTools.AddPhone(Engine, "bad number"),
+            () => PhoneTools.AddPhone(Engine, null!),
+            () => PhoneTools.AddPhone(Engine, "103", lines: 0),
+            () => PhoneTools.AddPhone(Engine, "103", lines: 9),
+            () => PhoneTools.AddPhone(Engine, "103", port: -1),
+            () => PhoneTools.AddPhone(Engine, "103", port: 65536),
+            () => PhoneTools.AddPhone(Engine, "103", port: Engine.Find("101")!.Port),
         })
         {
             var ex = await Assert.ThrowsAsync<McpException>(call);
@@ -400,9 +400,9 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
     public async Task でたらめな道具の呼び出しの列のあとも_通話できる(int seed)
     {
         var rng = new Random(seed);
-        await J(PhoneTools.AddExtension(Engine, "101", lines: 2));
-        await J(PhoneTools.AddExtension(Engine, "102"));
-        await J(PhoneTools.AddExtension(Engine, "103", lines: 2));
+        await J(PhoneTools.AddPhone(Engine, "101", lines: 2));
+        await J(PhoneTools.AddPhone(Engine, "102"));
+        await J(PhoneTools.AddPhone(Engine, "103", lines: 2));
 
         string?[] numbers = ["101", "102", "103", "101", "102", "103", "999", "", null, "sip:101@127.0.0.1:1", new string('7', 300)];
         int[] lines = [1, 1, 1, 2, 2, 0, 3, -1, int.MaxValue];
@@ -421,7 +421,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
                 var raw = Pick(numbers);
                 string n = raw!;
                 var l = Pick(lines);
-                log.Add($"{step}: op {op} 内線 {(raw is { Length: > 20 } ? "(長い)" : raw ?? "(null)")} 回線 {l}");
+                log.Add($"{step}: op {op} 電話機 {(raw is { Length: > 20 } ? "(長い)" : raw ?? "(null)")} 通話 {l}");
                 try
                 {
                     var call = op switch
@@ -439,7 +439,7 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
                         13 => PhoneTools.WaitForDtmf(Engine, n, Pick(digits)!, l, Pick(waits)),
                         14 => PhoneTools.GetEvents(Engine, rng.Next(2) == 0 ? n : null, null, rng.Next(-1, 600)),
                         15 => PhoneTools.GetSipTrace(Engine, rng.Next(2) == 0 ? n : null, "INVITE", rng.Next(-1, 600), rng.Next(2) == 0),
-                        _ => rng.Next(2) == 0 ? PhoneTools.GetStatus(Engine, n) : PhoneTools.ListExtensions(Engine),
+                        _ => rng.Next(2) == 0 ? PhoneTools.GetStatus(Engine, n) : PhoneTools.ListPhones(Engine),
                     };
                     // どの道具も、JSON を返すか、わけを書いたエラーになる（ほかの例外・固まるのは誤り）。
                     J(await call.WaitAsync(Wait));
@@ -452,25 +452,25 @@ public class McpToolsTests(ITestOutputHelper output) : EngineTestBase(output)
 
             // 片付けて、普通に通話できることを確かめる。
             var deadline = DateTime.UtcNow + Wait;
-            while (Engine.Extensions.SelectMany(e => e.Lines).Any(x => x.State != ExtensionState.Idle))
+            while (Engine.Phones.SelectMany(e => e.Lines).Any(x => x.State != CallState.Idle))
             {
-                foreach (var line in Engine.Extensions.SelectMany(e => e.Lines).Where(x => x.State != ExtensionState.Idle))
+                foreach (var line in Engine.Phones.SelectMany(e => e.Lines).Where(x => x.State != CallState.Idle))
                 {
                     await J(PhoneTools.Hangup(Engine, line.Number, line.Index + 1));
                 }
-                Assert.True(DateTime.UtcNow < deadline, "回線が待ち受けに戻らない");
+                Assert.True(DateTime.UtcNow < deadline, "通話が待ち受けに戻らない");
                 await Task.Delay(50);
             }
             await Task.Delay(300);
-            foreach (var line in Engine.Extensions.SelectMany(e => e.Lines))
+            foreach (var line in Engine.Phones.SelectMany(e => e.Lines))
             {
                 await J(PhoneTools.Hangup(Engine, line.Number, line.Index + 1));
             }
             await SettleAsync(Engine.Find("101")!, Engine.Find("102")!, Engine.Find("103")!);
 
             await TalkAsync("101", "102");
-            Assert.True((await J(PhoneTools.WaitForTone(Engine, "101", fromExtension: "102"))).GetProperty("reached").GetBoolean());
-            Assert.True((await J(PhoneTools.WaitForTone(Engine, "102", fromExtension: "101"))).GetProperty("reached").GetBoolean());
+            Assert.True((await J(PhoneTools.WaitForTone(Engine, "101", fromPhone: "102"))).GetProperty("reached").GetBoolean());
+            Assert.True((await J(PhoneTools.WaitForTone(Engine, "102", fromPhone: "101"))).GetProperty("reached").GetBoolean());
         }
         catch
         {

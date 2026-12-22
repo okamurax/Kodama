@@ -7,16 +7,16 @@ using SIPSorcery.SIP.App;
 namespace Kodama.Core;
 
 /// <summary>
-/// 内線 1 台（電話機 1 台）。自分の SIP のポートを 1 つ持ち、回線（同時にできる通話）を 1 本以上持つ。
-/// 発信・応答・切断などは回線（<see cref="Lines"/>）ごとにできる。この型の同じ名前のメソッドは、回線 1 への近道。
+/// 電話機 1 台。自分の SIP のポートを 1 つ持ち、通話の枠（保留中も含めて、同時に持てる通話）を 1 つ以上持つ。
+/// 発信・応答・切断などは通話（<see cref="Lines"/>）ごとにできる。この型の同じ名前のメソッドは、通話 1 への近道。
 /// どのメソッドも、どのスレッドから呼んでもよい。
 /// </summary>
-public sealed class Extension : IAsyncDisposable
+public sealed class Phone : IAsyncDisposable
 {
-    /// <summary>内線番号に使える長さの上限。</summary>
+    /// <summary>電話機の番号に使える長さの上限。</summary>
     public const int MaxNumberLength = 32;
 
-    /// <summary>内線 1 台に持てる回線の数の上限。</summary>
+    /// <summary>電話機 1 台に持てる通話の数の上限。</summary>
     public const int MaxLines = 8;
 
     /// <summary>1 回に送れる DTMF の数の上限。</summary>
@@ -33,7 +33,7 @@ public sealed class Extension : IAsyncDisposable
     private readonly Line[] _lines;
     private readonly object _lock = new();
 
-    /// <summary>INVITE（Call-ID）ごとの判断。受ける回線の番号。話し中で断るなら -1。</summary>
+    /// <summary>INVITE（Call-ID）ごとの判断。受ける通話の番号。話し中で断るなら -1。</summary>
     private readonly Dictionary<string, int> _inviteDecisions = new(StringComparer.Ordinal);
     private readonly Queue<string> _inviteOrder = new();
     private int _toneHz;
@@ -45,10 +45,17 @@ public sealed class Extension : IAsyncDisposable
     private RegistrationState _registrationState;
     private string? _registrationError;
 
-    /// <summary>PBX のアカウント。PBX に登録しない内線なら null。</summary>
+    /// <summary>SIP サーバーの場所（IP アドレスとポート）。登録を始めるときに調べる。BLF の購読でも使う。</summary>
+    private readonly TaskCompletionSource<IPEndPoint> _serverEndPoint = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly List<BlfKey> _blfKeys = new();
+
+    /// <summary>外した BLF キー（最近のもの）。あとから届く知らせに、知らない購読と返さないため。</summary>
+    private readonly Queue<BlfKey> _removedBlfKeys = new();
+
+    /// <summary>SIP サーバーのアカウント。SIP サーバーに登録しない電話機なら null。</summary>
     public SipAccount? Account { get; }
 
-    /// <summary>PBX への登録の状態。</summary>
+    /// <summary>SIP サーバーへの登録の状態。</summary>
     public RegistrationState Registration
     {
         get { lock (_lock) { return _registrationState; } }
@@ -61,8 +68,8 @@ public sealed class Extension : IAsyncDisposable
     }
 
     /// <summary>
-    /// PBX への登録の結果が出るまで待つ。登録できたら true、できなかったら false（わけは RegistrationError）。
-    /// 時間までに結果が出なければ TimeoutException。アカウントの無い内線では InvalidOperationException。
+    /// SIP サーバーへの登録の結果が出るまで待つ。登録できたら true、できなかったら false（わけは RegistrationError）。
+    /// 時間までに結果が出なければ TimeoutException。アカウントの無い電話機では InvalidOperationException。
     /// </summary>
     public async Task<bool> WaitForRegistrationAsync(TimeSpan timeout, CancellationToken cancel = default)
     {
@@ -80,7 +87,7 @@ public sealed class Extension : IAsyncDisposable
             switch (_registrationState)
             {
                 case RegistrationState.None:
-                    throw new InvalidOperationException($"内線 {Number} には PBX のアカウントが無いので、登録しません。");
+                    throw new InvalidOperationException($"電話機 {Number} には SIP サーバーのアカウントが無いので、登録しません。");
                 case RegistrationState.Registered:
                     return true;
                 case RegistrationState.Failed:
@@ -94,7 +101,7 @@ public sealed class Extension : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            throw new TimeoutException($"内線 {Number} の PBX への登録の結果が、{timeout.TotalSeconds:0.#} 秒待っても出ません。");
+            throw new TimeoutException($"電話機 {Number} の SIP サーバーへの登録の結果が、{timeout.TotalSeconds:0.#} 秒待っても出ません。");
         }
         finally
         {
@@ -134,15 +141,15 @@ public sealed class Extension : IAsyncDisposable
             || !account.Server.All(c => NetFx.IsAsciiLetterOrDigit(c) || c is '.' or '-' or ':' or '[' or ']')
             || !PhoneEngine.IsValidHostPort(account.Server))
         {
-            throw new ArgumentException("PBX の場所は、ホスト名か IP アドレス（ポートを付けるなら「ホスト:ポート」）で書いてください。", nameof(account));
+            throw new ArgumentException("SIP サーバーの場所は、ホスト名か IP アドレス（ポートを付けるなら「ホスト:ポート」）で書いてください。", nameof(account));
         }
         if (!IsValidNumber(account.User))
         {
-            throw new ArgumentException($"PBX のユーザー名に使えるのは、英数字と * # . _ + - を 1〜{MaxNumberLength} 字です。", nameof(account));
+            throw new ArgumentException($"SIP サーバーのユーザー名に使えるのは、英数字と * # . _ + - を 1〜{MaxNumberLength} 字です。", nameof(account));
         }
         if (account.Password == null || account.Password.Length > SipAccount.MaxPasswordLength)
         {
-            throw new ArgumentException($"PBX のパスワードは {SipAccount.MaxPasswordLength} 字までです。", nameof(account));
+            throw new ArgumentException($"SIP サーバーのパスワードは {SipAccount.MaxPasswordLength} 字までです。", nameof(account));
         }
         if (account.ExpirySeconds is < SipAccount.MinExpirySeconds or > SipAccount.MaxExpirySeconds)
         {
@@ -151,24 +158,24 @@ public sealed class Extension : IAsyncDisposable
         }
     }
 
-    /// <summary>内線番号。</summary>
+    /// <summary>電話機の番号。</summary>
     public string Number { get; }
 
     /// <summary>SIP を待ち受けている UDP のポート。</summary>
     public int Port { get; }
 
-    /// <summary>この内線へ直接かけるときの URI（sip:番号@アドレス:ポート）。</summary>
+    /// <summary>この電話機へ直接かけるときの URI（sip:番号@アドレス:ポート）。</summary>
     public string Uri { get; }
 
-    /// <summary>回線（1 本以上）。Lines[0] が回線 1。</summary>
+    /// <summary>通話の枠（1 つ以上）。Lines[0] が通話 1。</summary>
     public IReadOnlyList<Line> Lines => _lines;
 
-    /// <summary>待ち受け中の回線のうち、番号のいちばん若いもの。どれも使っていれば null。</summary>
-    public Line? FreeLine => Array.Find(_lines, l => l.State == ExtensionState.Idle);
+    /// <summary>待ち受け中の通話の枠のうち、番号のいちばん若いもの。どれも使っていれば null。</summary>
+    public Line? FreeLine => Array.Find(_lines, l => l.State == CallState.Idle);
 
     /// <summary>
-    /// この内線が通話で送る識別トーンの高さ（Hz）。Tones.Table のどれか。次の通話から効く。
-    /// 相手の内線は、この高さの音が聞こえるかで、この内線の音が届いているかを確かめる。
+    /// この電話機が通話で送る識別トーンの高さ（Hz）。Tones.Table のどれか。次の通話から効く。
+    /// 相手の電話機は、この高さの音が聞こえるかで、この電話機の音が届いているかを確かめる。
     /// </summary>
     public int ToneHz
     {
@@ -184,7 +191,7 @@ public sealed class Extension : IAsyncDisposable
         }
     }
 
-    /// <summary>内線番号に使える字か（英数字と * # . _ + - を 1〜32 字）。</summary>
+    /// <summary>電話機の番号に使える字か（英数字と * # . _ + - を 1〜32 字）。</summary>
     public static bool IsValidNumber(string? number)
     {
         if (number is null or "" || number.Length > MaxNumberLength)
@@ -206,7 +213,7 @@ public sealed class Extension : IAsyncDisposable
     /// <summary>DTMF に使える字か（0〜9・*・#・A〜D。小文字の a〜d も）。</summary>
     public static bool IsValidDtmf(string? digits) => Line.IsValidDtmf(digits);
 
-    internal Extension(PhoneEngine engine, string number, int port, int toneHz, int lines, SipAccount? account = null)
+    internal Phone(PhoneEngine engine, string number, int port, int toneHz, int lines, SipAccount? account = null)
     {
         _engine = engine;
         Number = number;
@@ -222,7 +229,7 @@ public sealed class Extension : IAsyncDisposable
         catch (Exception ex) when (ex is ApplicationException or System.Net.Sockets.SocketException)
         {
             throw new InvalidOperationException(
-                $"内線 {number} の SIP のポート（{new IPEndPoint(engine.BindAddress, port)}）を開けません。ほかで使われていないか確かめてください。", ex);
+                $"電話機 {number} の SIP のポート（{new IPEndPoint(engine.BindAddress, port)}）を開けません。ほかで使われていないか確かめてください。", ex);
         }
         _transport = new SIPTransport();
         _transport.AddSIPChannel(channel);
@@ -244,25 +251,25 @@ public sealed class Extension : IAsyncDisposable
 
         if (account != null)
         {
-            // PBX に登録する。期限の前の登録し直しと、失敗したときのやり直しは、SIPRegistrationUserAgent がする。
+            // SIP サーバーに登録する。期限の前の登録し直しと、失敗したときのやり直しは、SIPRegistrationUserAgent がする。
             _registrationState = RegistrationState.Registering;
             _registration = new SIPRegistrationUserAgent(
                 _transport, account.User, account.Password, account.Server, account.ExpirySeconds,
                 RegisterTimeoutSeconds, RegisterRetrySeconds, RegisterAttempts, true, true);
             _registration.RegistrationSuccessful += (_, _) =>
-                SetRegistration(RegistrationState.Registered, null, $"PBX に登録した（{account}）");
+                SetRegistration(RegistrationState.Registered, null, $"SIP サーバーに登録した（{account}）");
             _registration.RegistrationFailed += (_, response, error) => OnRegistrationFailed(response, error, false);
             _registration.RegistrationTemporaryFailure += (_, response, error) => OnRegistrationFailed(response, error, true);
             _registration.RegistrationRemoved += (_, _) => _unregistered.TrySetResult();
-            _engine.Log(Number, $"PBX に登録を頼む（{account}）");
+            _engine.Log(Number, $"SIP サーバーに登録を頼む（{account}）");
             _ = StartRegistrationAsync(account);
         }
     }
 
     /// <summary>
-    /// PBX の場所（IP アドレスとポート）を先に調べてから、登録を始める。
+    /// SIP サーバーの場所（IP アドレスとポート）を先に調べてから、登録を始める。
     /// SIPRegistrationUserAgent に名前を引かせると、SIP の答えを処理するスレッドを止めて待つので、
-    /// 内線が多いときに全体が遅くなる。場所を渡しておけば、引かない。
+    /// 電話機が多いときに全体が遅くなる。場所を渡しておけば、引かない。
     /// </summary>
     private async Task StartRegistrationAsync(SipAccount account)
     {
@@ -271,15 +278,19 @@ public sealed class Extension : IAsyncDisposable
             var endPoint = await ResolveServerAsync(account.Server, _engine.BindAddress.AddressFamily).ConfigureAwait(false);
             if (Volatile.Read(ref _disposed) != 0)
             {
+                // 引いている間に片付けられた。待っている BLF キーを放す（2026-12-21 のレビュー。前は何も入れずに抜けたので、BLF の片付けが終わらなかった）。
+                _serverEndPoint.TrySetCanceled();
                 return;
             }
+            _serverEndPoint.TrySetResult(endPoint);
             _registration!.OutboundProxy = new SIPEndPoint(SIPProtocolsEnum.udp, endPoint);
             _registration.Start();
         }
         catch (Exception ex)
         {
-            SetRegistration(RegistrationState.Failed, $"PBX の場所（{account.Server}）が分からない",
-                $"PBX に登録できなかった（PBX の場所 {account.Server} が分からない: {ex.Message}）");
+            _serverEndPoint.TrySetException(ex);
+            SetRegistration(RegistrationState.Failed, $"SIP サーバーの場所（{account.Server}）が分からない",
+                $"SIP サーバーに登録できなかった（SIP サーバーの場所 {account.Server} が分からない: {ex.Message}）");
         }
     }
 
@@ -321,73 +332,177 @@ public sealed class Extension : IAsyncDisposable
     {
         var why = response != null
             ? $"{(int)response.Status} {response.ReasonPhrase}"
-            : string.IsNullOrWhiteSpace(error) ? "PBX から答えが無い" : error;
+            : string.IsNullOrWhiteSpace(error) ? "SIP サーバーから答えが無い" : error;
         SetRegistration(RegistrationState.Failed, why,
-            $"PBX に登録できなかった（{why}）" + (willRetry ? "。あとでやり直す" : ""));
+            $"SIP サーバーに登録できなかった（{why}）" + (willRetry ? "。あとでやり直す" : ""));
     }
 
-    // ---- 回線 1 への近道 ----
+    // ---- BLF ----
 
-    /// <summary>回線 1 の状態。</summary>
-    public ExtensionState State => _lines[0].State;
+    /// <summary>電話機 1 台に足せる BLF キーの数の上限。</summary>
+    public const int MaxBlfKeys = 32;
 
-    /// <summary>回線 1 の、今の（または最後の）通話の相手。まだ無ければ null。</summary>
+    /// <summary>BLF キー（足した順）。</summary>
+    public IReadOnlyList<BlfKey> BlfKeys
+    {
+        get { lock (_lock) { return _blfKeys.ToArray(); } }
+    }
+
+    /// <summary>この番号を見張る BLF キー。無ければ null。</summary>
+    public BlfKey? FindBlf(string target)
+    {
+        lock (_lock) { return _blfKeys.FirstOrDefault(k => k.Target == target); }
+    }
+
+    /// <summary>
+    /// BLF キーを 1 つ足し、target（内線番号やパーク保留の置き場の番号）の様子を SIP サーバーに購読する（SUBSCRIBE）。
+    /// SIP サーバーに登録する電話機でだけ使える（BLF は、SIP サーバーが知らせるもの）。
+    /// SIP サーバーの側では、見張られる番号に hint が要る（Asterisk の extensions.conf の <c>exten => 202,hint,PJSIP/202</c>）。
+    /// </summary>
+    public BlfKey AddBlf(string target)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException($"電話機 {Number}");
+        }
+        if (Account is not { } account)
+        {
+            throw new InvalidOperationException(
+                $"電話機 {Number} は SIP サーバーに登録しないので、BLF キーを足せません（BLF は、SIP サーバーが知らせるもの）。");
+        }
+        if (!IsValidNumber(target))
+        {
+            throw new ArgumentException(
+                $"BLF で見張る番号に使えるのは、英数字と * # . _ + - を 1〜{MaxNumberLength} 字です。", nameof(target));
+        }
+        BlfKey key;
+        lock (_lock)
+        {
+            if (_blfKeys.Exists(k => k.Target == target))
+            {
+                throw new InvalidOperationException($"電話機 {Number} には、{target} の BLF キーがもうあります。");
+            }
+            if (_blfKeys.Count >= MaxBlfKeys)
+            {
+                throw new InvalidOperationException($"電話機 1 台に足せる BLF キーは {MaxBlfKeys} までです。");
+            }
+            key = new BlfKey(_engine, this, _transport, account, _serverEndPoint.Task, target);
+            _blfKeys.Add(key);
+        }
+        _engine.Log(Number, $"BLF {target}: キーを足した（購読を頼む）");
+        key.Start();
+        return key;
+    }
+
+    /// <summary>BLF キーを外す（購読を取り消す）。その番号のキーが無ければ false。</summary>
+    public async Task<bool> RemoveBlfAsync(string target)
+    {
+        BlfKey? key;
+        lock (_lock)
+        {
+            key = _blfKeys.FirstOrDefault(k => k.Target == target);
+            if (key == null)
+            {
+                return false;
+            }
+            _blfKeys.Remove(key);
+            _removedBlfKeys.Enqueue(key);
+            while (_removedBlfKeys.Count > MaxBlfKeys)
+            {
+                _removedBlfKeys.Dequeue();
+            }
+        }
+        await key.StopAsync().ConfigureAwait(false);
+        _engine.Log(Number, $"BLF {target}: キーを外した");
+        return true;
+    }
+
+    /// <summary>BLF の知らせ（Event: dialog の NOTIFY）。購読しているキーに渡す。知らない購読なら 481。</summary>
+    private async Task OnBlfNotifyAsync(SIPRequest request)
+    {
+        var callId = request.Header.CallId ?? "";
+        BlfKey? key;
+        bool removed;
+        lock (_lock)
+        {
+            key = _blfKeys.FirstOrDefault(k => k.Matches(callId));
+            removed = key == null && _removedBlfKeys.Any(k => k.Matches(callId));
+        }
+        if (key == null && !removed)
+        {
+            await SendResponseAsync(request, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist).ConfigureAwait(false);
+            return;
+        }
+        await SendResponseAsync(request, SIPResponseStatusCodesEnum.Ok).ConfigureAwait(false);
+        key?.OnNotify(request);
+    }
+
+    private static bool IsDialogEvent(string? eventHeader) =>
+        eventHeader != null
+        && eventHeader.Split(';')[0].Trim().Equals("dialog", StringComparison.OrdinalIgnoreCase);
+
+    // ---- 通話 1 への近道 ----
+
+    /// <summary>通話 1 の状態。</summary>
+    public CallState State => _lines[0].State;
+
+    /// <summary>通話 1 の、今の（または最後の）通話の相手。まだ無ければ null。</summary>
     public string? RemoteParty => _lines[0].RemoteParty;
 
-    /// <summary>回線 1 の、最後の通話・発信・着信が終わったわけ。まだ無ければ null。</summary>
+    /// <summary>通話 1 の、最後の通話・発信・着信が終わったわけ。まだ無ければ null。</summary>
     public string? LastEndReason => _lines[0].LastEndReason;
 
-    /// <summary>回線 1 の、今の（または最後の）通話の音声の様子。まだ通話していなければ null。</summary>
+    /// <summary>通話 1 の、今の（または最後の）通話の音声の様子。まだ通話していなければ null。</summary>
     public AudioStatus? Audio => _lines[0].Audio;
 
-    /// <summary>回線 1 の、今の（または最後の）通話で受けた DTMF。</summary>
+    /// <summary>通話 1 の、今の（または最後の）通話で受けた DTMF。</summary>
     public string ReceivedDtmf => _lines[0].ReceivedDtmf;
 
-    /// <summary>回線 1 の状態が変わるたびに呼ばれる（内線・前の状態・今の状態）。</summary>
-    public event Action<Extension, ExtensionState, ExtensionState>? StateChanged;
+    /// <summary>通話 1 の状態が変わるたびに呼ばれる（電話機・前の状態・今の状態）。</summary>
+    public event Action<Phone, CallState, CallState>? StateChanged;
 
-    /// <summary>回線 1 で発信する（<see cref="Line.Dial"/>）。</summary>
+    /// <summary>通話 1 で発信する（<see cref="Line.Dial"/>）。</summary>
     public Task<bool> Dial(string destination) => _lines[0].Dial(destination);
 
-    /// <summary>回線 1 で鳴っている着信に出る。</summary>
+    /// <summary>通話 1 で鳴っている着信に出る。</summary>
     public Task AnswerAsync() => _lines[0].AnswerAsync();
 
-    /// <summary>回線 1 を切る。</summary>
+    /// <summary>通話 1 を切る。</summary>
     public Task HangupAsync() => _lines[0].HangupAsync();
 
-    /// <summary>回線 1 の通話を保留にする。</summary>
+    /// <summary>通話 1 の通話を保留にする。</summary>
     public Task HoldAsync() => _lines[0].HoldAsync();
 
-    /// <summary>回線 1 の保留を解く。</summary>
+    /// <summary>通話 1 の保留を解く。</summary>
     public Task ResumeAsync() => _lines[0].ResumeAsync();
 
-    /// <summary>回線 1 の通話の相手を、ほかの発信先へ転送する（ブラインド転送）。</summary>
+    /// <summary>通話 1 の通話の相手を、ほかの発信先へ転送する（ブラインド転送）。</summary>
     public Task<bool> TransferAsync(string destination, TimeSpan? timeout = null, CancellationToken cancel = default) =>
         _lines[0].TransferAsync(destination, timeout, cancel);
 
-    /// <summary>回線 1 の通話で DTMF を送る。</summary>
+    /// <summary>通話 1 の通話で DTMF を送る。</summary>
     public Task SendDtmfAsync(string digits, CancellationToken cancel = default) => _lines[0].SendDtmfAsync(digits, cancel);
 
-    /// <summary>回線 1 の通話で、この並びの DTMF が届くまで待つ。</summary>
+    /// <summary>通話 1 の通話で、この並びの DTMF が届くまで待つ。</summary>
     public Task<string> WaitForDtmfAsync(string digits, TimeSpan timeout, CancellationToken cancel = default) =>
         _lines[0].WaitForDtmfAsync(digits, timeout, cancel);
 
-    /// <summary>回線 1 の状態が条件に合うまで待つ。</summary>
-    public Task<ExtensionState> WaitForStateAsync(
-        Func<ExtensionState, bool> match, TimeSpan timeout, CancellationToken cancel = default) =>
+    /// <summary>通話 1 の状態が条件に合うまで待つ。</summary>
+    public Task<CallState> WaitForStateAsync(
+        Func<CallState, bool> match, TimeSpan timeout, CancellationToken cancel = default) =>
         _lines[0].WaitForStateAsync(match, timeout, cancel);
 
-    /// <summary>回線 1 の状態がこれになるまで待つ。</summary>
-    public Task<ExtensionState> WaitForStateAsync(
-        ExtensionState state, TimeSpan timeout, CancellationToken cancel = default) =>
+    /// <summary>通話 1 の状態がこれになるまで待つ。</summary>
+    public Task<CallState> WaitForStateAsync(
+        CallState state, TimeSpan timeout, CancellationToken cancel = default) =>
         _lines[0].WaitForStateAsync(state, timeout, cancel);
 
-    /// <summary>回線 1 で、この高さのトーンが聞こえるまで待つ（null なら、聞こえなくなるまで）。</summary>
+    /// <summary>通話 1 で、この高さのトーンが聞こえるまで待つ（null なら、聞こえなくなるまで）。</summary>
     public Task<AudioStatus?> WaitForToneAsync(int? hz, TimeSpan timeout, CancellationToken cancel = default) =>
         _lines[0].WaitForToneAsync(hz, timeout, cancel);
 
-    /// <summary>回線 1 で、相手の内線の識別トーンが聞こえるまで待つ。</summary>
-    public Task<AudioStatus?> WaitToHearAsync(Extension other, TimeSpan timeout, CancellationToken cancel = default) =>
+    /// <summary>通話 1 で、相手の電話機の識別トーンが聞こえるまで待つ。</summary>
+    public Task<AudioStatus?> WaitToHearAsync(Phone other, TimeSpan timeout, CancellationToken cancel = default) =>
         _lines[0].WaitToHearAsync(other, timeout, cancel);
 
     // ---- 着信の振り分け ----
@@ -418,10 +533,10 @@ public sealed class Extension : IAsyncDisposable
     }
 
     /// <summary>
-    /// 新しい INVITE を、どの回線が受けるかを、Call-ID ごとに 1 回だけ決める。
-    /// 同じ INVITE は、どの回線の SIPUserAgent にも、内線の受け取りにも届く。別々のときの状態で別々に決めると、
-    /// 断ったのに受ける・2 本の回線で受ける、ということが起きるので、先に見たところの決めたとおりにする。
-    /// asker がこの INVITE を受ける回線なら true。asker が null なら、どれかの回線が受けるとき true。
+    /// 新しい INVITE を、どの通話が受けるかを、Call-ID ごとに 1 回だけ決める。
+    /// 同じ INVITE は、どの通話の SIPUserAgent にも、電話機の受け取りにも届く。別々のときの状態で別々に決めると、
+    /// 断ったのに受ける・2 つの通話で受ける、ということが起きるので、先に見たところの決めたとおりにする。
+    /// asker がこの INVITE を受ける通話なら true。asker が null なら、どれかの通話が受けるとき true。
     /// </summary>
     internal bool AssignInvite(string callId, Line? asker)
     {
@@ -432,7 +547,7 @@ public sealed class Extension : IAsyncDisposable
                 index = -1;
                 if (Volatile.Read(ref _disposed) == 0)
                 {
-                    index = Array.FindIndex(_lines, l => l.State == ExtensionState.Idle);
+                    index = Array.FindIndex(_lines, l => l.State == CallState.Idle);
                 }
                 RememberInvite(callId, index);
             }
@@ -440,7 +555,7 @@ public sealed class Extension : IAsyncDisposable
         }
     }
 
-    /// <summary>受けると決めた INVITE を、やはり断る（受ける準備の間に、その回線が使われた）。</summary>
+    /// <summary>受けると決めた INVITE を、やはり断る（受ける準備の間に、その通話が使われた）。</summary>
     internal void RejectInvite(SIPRequest invite, string from)
     {
         lock (_lock) { RememberInvite(invite.Header.CallId ?? "", -1); }
@@ -461,13 +576,23 @@ public sealed class Extension : IAsyncDisposable
     }
 
     /// <summary>
-    /// 内線に届いた要求。SIPUserAgent が返事をしない INVITE に、ここで返事をする。
-    /// ・空いている回線が無いときの新しい INVITE（SIPUserAgent は通話中の INVITE に何も返さない）→ 話し中（486）。
+    /// 電話機に届いた要求。SIPUserAgent が返事をしない INVITE に、ここで返事をする。
+    /// ・空いている通話の枠が無いときの新しい INVITE（SIPUserAgent は通話中の INVITE に何も返さない）→ 話し中（486）。
     /// ・こちらに無い通話の続きの INVITE（もう切った通話への保留・解除など）→ 481。
     /// ・こちらに無い通話を引き継ぐ INVITE（Replaces）→ 481。
+    /// BLF の知らせ（Event: dialog の NOTIFY）も、ここで受けて BLF キーに渡す。
+    /// OPTIONS（SIP サーバーが電話機の生き死にを確かめる。Asterisk の qualify）には 200 OK を返す。
     /// </summary>
     private Task OnTransportRequest(SIPEndPoint local, SIPEndPoint remote, SIPRequest request)
     {
+        if (request.Method == SIPMethodsEnum.NOTIFY && IsDialogEvent(request.Header.Event))
+        {
+            return OnBlfNotifyAsync(request);
+        }
+        if (request.Method == SIPMethodsEnum.OPTIONS)
+        {
+            return AnswerOptionsAsync(request);
+        }
         if (request.Method != SIPMethodsEnum.INVITE)
         {
             return Task.CompletedTask;
@@ -500,7 +625,7 @@ public sealed class Extension : IAsyncDisposable
         {
             return SendBusyAsync(request, from);
         }
-        // 受けると決めた回線に、この INVITE が本当に届くかを見張る（SIPUserAgent が黙って無視することがある）。
+        // 受けると決めた通話に、この INVITE が本当に届くかを見張る（SIPUserAgent が黙って無視することがある）。
         int index;
         lock (_lock) { index = _inviteDecisions.GetValueOrDefault(callId, -1); }
         if (index >= 0)
@@ -510,11 +635,32 @@ public sealed class Extension : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    /// <summary>回線が受け損ねた INVITE に、今は出られないと返す。</summary>
+    /// <summary>通話が受け損ねた INVITE に、今は出られないと返す。</summary>
     internal void RejectUnavailable(SIPRequest invite)
     {
         lock (_lock) { RememberInvite(invite.Header.CallId ?? "", -1); }
         _ = SendResponseAsync(invite, SIPResponseStatusCodesEnum.TemporarilyUnavailable);
+    }
+
+    /// <summary>電話機が受け付ける要求の種類（OPTIONS の答えの Allow）。</summary>
+    internal const string AllowedMethods = "INVITE, ACK, CANCEL, BYE, OPTIONS, REFER, NOTIFY, PRACK, UPDATE";
+
+    /// <summary>
+    /// OPTIONS に 200 OK を返す。答えないと、Asterisk は電話機を「つながらない（Unavailable）」とみなし、着信を送らなくなる。
+    /// </summary>
+    private async Task AnswerOptionsAsync(SIPRequest request)
+    {
+        try
+        {
+            var response = SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.Ok, null);
+            response.Header.Allow = AllowedMethods;
+            response.Header.Accept = "application/sdp";
+            await _transport.SendResponseAsync(response).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _engine.Log(Number, $"OPTIONS に答えられなかった: {ex.Message}");
+        }
     }
 
     private async Task SendResponseAsync(SIPRequest request, SIPResponseStatusCodesEnum status)
@@ -541,6 +687,9 @@ public sealed class Extension : IAsyncDisposable
         {
             return;
         }
+        // SIP サーバーの名前をまだ引いているなら、その答えを待っている BLF キーを放す（2026-12-21 のレビュー。
+        // 前は、名前を引き終える前に BLF のある電話機を外すと、BLF の片付けが SIP サーバーの場所をいつまでも待った）。
+        _serverEndPoint.TrySetCanceled();
         try
         {
             await Task.WhenAll(_lines.Select(l => l.DisposeLineAsync())).ConfigureAwait(false);
@@ -549,9 +698,16 @@ public sealed class Extension : IAsyncDisposable
         {
             // 片付けの途中の失敗は無視する。
         }
+        BlfKey[] keys;
+        lock (_lock)
+        {
+            keys = _blfKeys.ToArray();
+            _blfKeys.Clear();
+        }
+        await Task.WhenAll(keys.Select(k => k.StopAsync())).ConfigureAwait(false);
         if (_registration != null)
         {
-            // 登録を取り消す（登録できていたときだけ、PBX の答えを少し待つ）。
+            // 登録を取り消す（登録できていたときだけ、SIP サーバーの答えを少し待つ）。
             bool registered;
             TaskCompletionSource<bool>[] waiters;
             lock (_lock)
@@ -562,7 +718,7 @@ public sealed class Extension : IAsyncDisposable
             }
             foreach (var waiter in waiters)
             {
-                waiter.TrySetException(new ObjectDisposedException(nameof(Extension)));
+                waiter.TrySetException(new ObjectDisposedException(nameof(Phone)));
             }
             try
             {

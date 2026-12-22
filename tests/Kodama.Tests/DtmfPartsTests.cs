@@ -193,7 +193,7 @@ public class DtmfPartsTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    [InlineData(Extension.MaxReceivedDtmf)]
+    [InlineData(Phone.MaxReceivedDtmf)]
     public void 上限を越えたら_古いものから捨てる(int max)
     {
         var buffer = new DtmfBuffer(max);
