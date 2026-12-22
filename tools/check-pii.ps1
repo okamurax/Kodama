@@ -98,9 +98,13 @@ function Test-Line([string]$where, [string]$line) {
         $isCode = $where -match '\.(cs|csx|xaml)(:\d+)?$'
         if (-not $isCode -or $m.Value -match '[:=]\s*["'']') { Add-Found $where 'secret?' $m.Value }
     }
+    # Values in tools/pii-allow.txt are public on purpose (the GitHub user name), even when they
+    # contain a personal word: they are taken out of the line before the words are looked for.
+    $plain = $line
+    foreach ($a in $allowed) { $plain = [regex]::Replace($plain, [regex]::Escape($a), '', 'IgnoreCase') }
     foreach ($w in $words) {
         # The word itself is not repeated in the report (it is personal).
-        if ($line.IndexOf($w, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found.Add("$where  [personal word #$([array]::IndexOf($words, $w) + 1)]") }
+        if ($plain.IndexOf($w, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found.Add("$where  [personal word #$([array]::IndexOf($words, $w) + 1)]") }
     }
 }
 

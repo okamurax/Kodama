@@ -222,3 +222,7 @@ git config core.hooksPath tools/hooks
 | [WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) | ターミナルのページを表示する | Microsoft のライセンス |
 | [SSH.NET](https://github.com/sshnet/SSH.NET) | Asterisk の設定のタブの ssh | MIT |
 | [AvalonEdit](https://github.com/icsharpcode/AvalonEdit) | 設定ファイルの編集欄 | MIT |
+
+## ライセンス
+
+MIT（[LICENSE](LICENSE)）。使っている部品は、それぞれのライセンスに従う（上の表）。
