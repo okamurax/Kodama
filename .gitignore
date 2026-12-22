@@ -436,7 +436,7 @@ test-results/
 .LSOverride
 
 # Icon must end with two \r
-Icon
+Icon[\r]
 
 
 # Thumbnails
@@ -485,3 +485,16 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# 試験環境のパスワード
+lab/secrets.env
+
+# ConPTY の部品（conpty.dll と OpenConsole.exe。MIT。src/Kodama.Phone/ConPty/README.txt）は入れる（上の x64/・ARM64/ に当たるので戻す）
+!src/Kodama.Phone/ConPty/x64/
+!src/Kodama.Phone/ConPty/x64/x64/
+!src/Kodama.Phone/ConPty/x64/arm64/
+!src/Kodama.Phone/ConPty/arm64/
+!src/Kodama.Phone/ConPty/arm64/arm64/
+
+# 作業メモ（手元だけに置く）
+memory/

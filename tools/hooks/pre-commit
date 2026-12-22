@@ -1,3 +1,4 @@
 #!/bin/sh
 # Stops a commit that would carry personal information. See tools/check-pii.ps1.
-exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/check-pii.ps1
+. tools/hooks/find-powershell
+exec "$KODAMA_PS" -NoProfile -ExecutionPolicy Bypass -File tools/check-pii.ps1

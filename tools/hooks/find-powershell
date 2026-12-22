@@ -1,0 +1,16 @@
+# Finds PowerShell for the hooks (sourced by pre-commit and pre-push).
+# Windows: Windows PowerShell (powershell.exe). Mac and Linux: pwsh, e.g. the .NET tool
+# (`dotnet tool install --global PowerShell`), which lives in ~/.dotnet/tools and needs dotnet on PATH.
+PATH="$PATH:$HOME/.dotnet/tools:$HOME/.dotnet"
+if [ -z "$DOTNET_ROOT" ] && [ -x "$HOME/.dotnet/dotnet" ]; then
+    DOTNET_ROOT="$HOME/.dotnet"
+    export DOTNET_ROOT
+fi
+if command -v pwsh >/dev/null 2>&1; then
+    KODAMA_PS=pwsh
+elif command -v powershell.exe >/dev/null 2>&1; then
+    KODAMA_PS=powershell.exe
+else
+    echo "check-pii: PowerShell が見つからない（Mac なら dotnet tool install --global PowerShell）" >&2
+    exit 2
+fi
