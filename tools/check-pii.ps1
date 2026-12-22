@@ -128,6 +128,8 @@ if ($History -and (& git rev-list --all -n 1 2>$null)) {
         if ($l -match '^diff --git a/(.*) b/(.*)$') { $file = $Matches[2] }
         if ($file -and (Test-SkippedPath $file)) { continue }
         # Removed lines stay in history, so "-" lines of the diffs are checked like any other.
+        # A diff line starts with its mark (+, - or a space); the mark is not part of the text.
+        if ($file -and $l -match '^[-+ ]' -and -not $l.StartsWith('+++') -and -not $l.StartsWith('---')) { $l = $l.Substring(1) }
         # The file name goes into the place, so that code lines are judged as code.
         Test-Line "(commit $commit) $file" $l
     }
