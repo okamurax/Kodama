@@ -10,23 +10,23 @@
     <SolidColorBrush x:Key="Accent" Color="#2563EB" />
 
     <Style TargetType="Button">
-      <Setter Property="Padding" Value="10,5" />
-      <Setter Property="Margin" Value="0,0,6,6" />
+      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="Margin" Value="0,0,4,4" />
       <Setter Property="MinWidth" Value="64" />
     </Style>
 
     <!-- テンキーのボタン。 -->
     <Style x:Key="Key" TargetType="Button">
       <Setter Property="FontSize" Value="18" />
-      <Setter Property="Height" Value="40" />
-      <Setter Property="Margin" Value="3" />
+      <Setter Property="Height" Value="36" />
+      <Setter Property="Margin" Value="2" />
       <Setter Property="Background" Value="White" />
       <Setter Property="BorderBrush" Value="{StaticResource Line}" />
     </Style>
 
     <!-- 発信・応答・切断などの大きなボタン。 -->
     <Style x:Key="Action" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Height" Value="38" />
+      <Setter Property="Height" Value="34" />
       <Setter Property="MinWidth" Value="84" />
       <Setter Property="FontSize" Value="14" />
     </Style>

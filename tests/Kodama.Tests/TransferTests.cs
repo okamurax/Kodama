@@ -192,6 +192,38 @@ public class TransferTests(ITestOutputHelper output) : EngineTestBase(output)
         await TalkingAsync(d, b);
     }
 
+    /// <summary>転送で相手が替わったあとの通話でも、次の転送先が話し中なら、保留のまま残らずに元の通話へ戻る。</summary>
+    [Fact]
+    public async Task 転送された通話の_次の転送先が話し中なら_元の相手との通話に戻る()
+    {
+        var (a, b, c) = await ThreeAsync();
+        Assert.True(await b.TransferAsync("103").WaitAsync(Wait));
+        await c.WaitForStateAsync(CallState.RingingIn, Wait);
+        await c.AnswerAsync();
+        await TalkingAsync(a, c);
+        await b.WaitForStateAsync(CallState.Idle, Wait);
+        var d = Engine.AddPhone("104");
+        await ConnectAsync(b, d);
+
+        Assert.True(await a.TransferAsync("104").WaitAsync(Wait));
+        var deadline = DateTime.UtcNow + Wait;
+        while (!Engine.Events.Any(e => e.Phone == "103" && e.Text.StartsWith("転送先につながらなかった")) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+        await Task.Delay(300);
+
+        await TalkingAsync(a, c);
+        // もう一度、空いている先へ転送できる。
+        await d.HangupAsync();
+        await b.WaitForStateAsync(CallState.Idle, Wait);
+        Assert.True(await a.TransferAsync("104").WaitAsync(Wait));
+        await d.WaitForStateAsync(CallState.RingingIn, Wait);
+        await d.AnswerAsync();
+        await a.WaitForStateAsync(CallState.Idle, Wait);
+        await TalkingAsync(c, d);
+    }
+
     [Fact]
     public async Task 転送先が鳴っている間に_頼んだ側が切っても_転送先が出ればつながる()
     {

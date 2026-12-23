@@ -335,11 +335,15 @@ public sealed class LineItem : Observable
         {
             _talkingSince = null;
         }
-        Duration = _talkingSince is { } since ? (DateTime.Now - since).ToString(@"mm\:ss") : "";
+        Duration = _talkingSince is { } since ? FormatDuration(DateTime.Now - since) : "";
         Audio = Describe(Model.Audio, toneName);
         ReceivedDtmf = Model.ReceivedDtmf;
         return state == CallState.RingingIn && before != CallState.RingingIn;
     }
+
+    /// <summary>通話の長さ（1 時間までは「分:秒」、越えたら「時:分:秒」）。</summary>
+    private static string FormatDuration(TimeSpan length) =>
+        length.TotalHours < 1 ? length.ToString(@"mm\:ss") : $"{(int)length.TotalHours}:{length:mm\\:ss}";
 
     private static string Describe(AudioStatus? audio, Func<int?, string> toneName)
     {

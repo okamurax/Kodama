@@ -415,6 +415,165 @@ public class RegistrationTests(ITestOutputHelper output) : EngineTestBase(output
         await TalkingAsync(b, c);
     }
 
+    // ---- 自分の SIP サーバーでない相手 ----
+
+    /// <summary>INVITE に 401 を返して、認証の答え（ダイジェスト）を引き出そうとする相手。受けた INVITE を inbox に残す。</summary>
+    private static void Challenge(System.Net.Sockets.UdpClient udp, System.Collections.Concurrent.ConcurrentQueue<string> inbox) =>
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var got = await udp.ReceiveAsync();
+                    var text = System.Text.Encoding.UTF8.GetString(got.Buffer);
+                    if (!text.StartsWith("INVITE")) continue;
+                    inbox.Enqueue(text);
+                    string Line(string name) => text.Split('\n').First(l => l.StartsWith(name + ":")).TrimEnd('\r');
+                    var answer = System.Text.Encoding.UTF8.GetBytes(string.Join("\r\n",
+                        "SIP/2.0 401 Unauthorized", Line("Via"), Line("From"), Line("To") + ";tag=other", Line("Call-ID"), Line("CSeq"),
+                        "WWW-Authenticate: Digest realm=\"other\", nonce=\"abc\", algorithm=MD5", "Content-Length: 0", "", ""));
+                    await udp.SendAsync(answer, answer.Length, got.RemoteEndPoint);
+                }
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or System.Net.Sockets.SocketException)
+            {
+                // テストが終わって閉じた。
+            }
+        });
+
+    /// <summary>通話の相手に、よその宛先へ発信させられない（2026-12-23 のレビュー。前は発信し、認証の答えも渡した）。</summary>
+    [Theory]
+    [InlineData("sip:0900000000@{other}")]
+    [InlineData("sip:0900000000@{pbx}?Route=%3Csip%3A{other}%3Blr%3E")]
+    public async Task 自分の_SIP_サーバーでない宛先への転送は断る(string target)
+    {
+        using var other = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var port = ((System.Net.IPEndPoint)other.Client.LocalEndPoint!).Port;
+        var inbox = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        Challenge(other, inbox);
+        var victim = await RegisteredAsync("101");
+        var caller = Engine.AddPhone("201");
+        var dial = caller.Dial(victim.Uri);
+        await victim.WaitForStateAsync(CallState.RingingIn, Wait);
+        await victim.AnswerAsync();
+        Assert.True(await dial.WaitAsync(Wait));
+
+        var to = target.Replace("{other}", $"127.0.0.1:{port}").Replace("{pbx}", _pbx.Server);
+        Assert.False(await caller.TransferAsync(to, TimeSpan.FromSeconds(3)).WaitAsync(Wait));
+
+        await Task.Delay(500);
+        Assert.Empty(inbox);
+        Assert.DoesNotContain(Engine.SipTrace, t => t.Phone == "101" && t.Sent && t.Summary.StartsWith("INVITE sip:0900000000"));
+        Assert.Contains(Engine.Events, e => e.Phone == "101" && e.Text.Contains("自分の SIP サーバーでない宛先なので断った"));
+        // 元の通話は、そのまま続く。
+        await TalkingAsync(victim, caller);
+    }
+
+    /// <summary>取次ぎ転送（Replaces 付き）は、転送先を直接指すので受ける。ただし、認証の答えは渡さない。</summary>
+    [Fact]
+    public async Task 取次ぎ転送の宛先がよそでも_認証の答えは渡さない()
+    {
+        using var other = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var port = ((System.Net.IPEndPoint)other.Client.LocalEndPoint!).Port;
+        var inbox = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        Challenge(other, inbox);
+        var victim = await RegisteredAsync("101");
+        var caller = Engine.AddPhone("201");
+        var dial = caller.Dial(victim.Uri);
+        await victim.WaitForStateAsync(CallState.RingingIn, Wait);
+        await victim.AnswerAsync();
+        Assert.True(await dial.WaitAsync(Wait));
+
+        _ = await caller.TransferAsync($"sip:0900000000@127.0.0.1:{port}?Replaces=x%3Bto-tag%3Da%3Bfrom-tag%3Db", TimeSpan.FromSeconds(3)).WaitAsync(Wait);
+
+        await Task.Delay(500);
+        Assert.NotEmpty(inbox);
+        Assert.DoesNotContain(inbox, m => m.Contains("Authorization:"));
+        await SettleAsync(victim, caller);
+    }
+
+    [Theory]
+    [InlineData("sip:102@127.0.0.2:{port}")]
+    [InlineData("sip:102@127.0.0.1:{port};maddr=127.0.0.2")] // SIP サーバーに見えて、送り先は 127.0.0.2
+    public async Task よその宛先へかけても_認証の答えは渡さない(string destination)
+    {
+        // SIP サーバーと同じポートの、別のアドレス。
+        using var other = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("127.0.0.2"), _pbx.Port));
+        var inbox = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        Challenge(other, inbox);
+        var a = await RegisteredAsync("101");
+
+        Assert.False(await a.Dial(destination.Replace("{port}", _pbx.Port.ToString())).WaitAsync(Wait));
+
+        await Task.Delay(300);
+        Assert.NotEmpty(inbox);
+        Assert.DoesNotContain(inbox, m => m.Contains("Authorization:"));
+    }
+
+    [Fact]
+    public async Task アカウントは名前でも_SIP_サーバーの_IP_アドレスへの発信には認証で答える()
+    {
+        _pbx.Users["101"] = Secret;
+        var a = Engine.AddPhone("101", account: new SipAccount($"localhost:{_pbx.Port}", "101", Secret));
+        Assert.True(await a.WaitForRegistrationAsync(Wait));
+        var b = await RegisteredAsync("102");
+
+        var dial = a.Dial($"sip:102@{_pbx.Server}");
+        await b.WaitForStateAsync(CallState.RingingIn, Wait);
+        await b.AnswerAsync();
+        Assert.True(await dial.WaitAsync(Wait));
+        await TalkingAsync(a, b);
+    }
+
+    // ---- SIP サーバーの名前を引けない ----
+
+    /// <summary>名前を引けなくても、引けるようになれば登録する（2026-12-23 のレビュー。前は 1 回で諦めた）。</summary>
+    [Fact]
+    public async Task SIP_サーバー_の名前を_あとで引けるようになれば_登録と購読をする()
+    {
+        var known = false;
+        var lookups = 0;
+        Engine.LookupHost = _ =>
+        {
+            Interlocked.Increment(ref lookups);
+            return Volatile.Read(ref known)
+                ? Task.FromResult(new[] { System.Net.IPAddress.Loopback })
+                : Task.FromException<System.Net.IPAddress[]>(new System.Net.Sockets.SocketException(11001));
+        };
+        _pbx.Users["101"] = Secret;
+        _pbx.Hints["702"] = ("terminated", "");
+        var a = Engine.AddPhone("101", account: new SipAccount($"pbx.example:{_pbx.Port}", "101", Secret));
+        var key = a.AddBlf("702");
+
+        Assert.False(await a.WaitForRegistrationAsync(Wait));
+        Assert.Equal(RegistrationState.Failed, a.Registration);
+        Assert.Contains("場所", a.RegistrationError);
+
+        Volatile.Write(ref known, true);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(25);
+        while ((a.Registration != RegistrationState.Registered || _pbx.Subscribes == 0) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+        Assert.Equal(RegistrationState.Registered, a.Registration);
+        Assert.Null(a.RegistrationError);
+        Assert.True(_pbx.Subscribes > 0);
+        await Task.Delay(300);
+        Assert.Null(key.Error);
+        Assert.Equal(2, lookups);
+    }
+
+    [Fact]
+    public async Task 名前を引き直すのを待っている間も_すぐ外せる()
+    {
+        Engine.LookupHost = _ => Task.FromException<System.Net.IPAddress[]>(new System.Net.Sockets.SocketException(11001));
+        var a = Engine.AddPhone("101", account: new SipAccount("pbx.example", "101", Secret));
+        a.AddBlf("702");
+        Assert.False(await a.WaitForRegistrationAsync(Wait));
+        Assert.True(await Engine.RemovePhoneAsync("101").WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     [Theory]
     [MemberData(nameof(FuzzTests.Seeds), 4, MemberType = typeof(FuzzTests))]
     public async Task SIP_サーバー_を通した_でたらめな操作の列のあとも_通話できる(int seed)

@@ -13,6 +13,9 @@ public sealed class PhoneEngine : IAsyncDisposable
     /// <summary>発信先の文字列の長さの上限。</summary>
     public const int MaxDestinationLength = 256;
 
+    /// <summary>SIP サーバーの名前から IP アドレスを引く方法（ふだんは DNS。テストで、引けないときを試すために替える）。</summary>
+    public Func<string, Task<IPAddress[]>> LookupHost { get; set; } = Dns.GetHostAddressesAsync;
+
     /// <summary>残しておく記録の件数の上限（起きたこと・SIP のやり取りのそれぞれ）。越えたら古いものから捨てる。</summary>
     public int MaxLogEntries { get; }
 

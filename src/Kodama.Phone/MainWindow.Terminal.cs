@@ -94,11 +94,16 @@ public partial class MainWindow
         try
         {
             var skipped = _connections.Load();
-            if (skipped > 0) ShowError($"接続先の {skipped} 行は読めなかったので飛ばした（{SshConnections.FilePath}）。");
+            if (skipped > 0)
+            {
+                _connectionsGuard.Arm();
+                _loadProblems.Add($"接続先の {skipped} 行は読めなかったので飛ばした（{SshConnections.FilePath}）。");
+            }
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {
-            ShowError("接続先を読めない: " + Reason(ex));
+            _connectionsGuard.Arm();
+            _loadProblems.Add("接続先を読めない: " + Reason(ex));
         }
         ShowConnections(null);
     }
@@ -194,6 +199,7 @@ public partial class MainWindow
     {
         try
         {
+            _connectionsGuard.BeforeSave();
             _connections.Save();
             ExportAiConnections();   // AI のタブの claude が読む接続先の一覧も合わせる
             return true;

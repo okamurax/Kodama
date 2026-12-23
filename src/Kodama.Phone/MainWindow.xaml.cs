@@ -51,6 +51,17 @@ public partial class MainWindow : Window
 
     /// <summary>電話機を書き換えている（外して足し直している）。この間は待ち受けるアドレスを変えない。</summary>
     private bool _replacingPhone;
+
+    // 読めなかった分のあるファイルは、次に保存する前に控えを取る。
+    private readonly OverwriteGuard _phonesGuard = new(SavedPhones.FilePath);
+    private readonly OverwriteGuard _addressBookGuard = new(AddressBookPath);
+    private readonly OverwriteGuard _connectionsGuard = new(SshConnections.FilePath);
+
+    /// <summary>ファイルを読めなかった・電話機を足し直せなかったわけ（ほかの知らせに消されないよう、最後にまとめて出す）。</summary>
+    private readonly List<string> _loadProblems = new();
+
+    /// <summary>電話機の設定の欄に、こちらで入れたときの中身。今の中身と違えば、使う人が直している途中。</summary>
+    private PhoneForm? _filledForm;
     private bool _fillingDevices;
     private SoundDevice? _device;
     private LineItem? _voiceLine;
@@ -81,7 +92,9 @@ public partial class MainWindow : Window
         FillRingtones();
         LoadAddressBook();
         LoadConnections();
+        _filledForm = CurrentPhoneForm();
         RestorePhones();
+        ShowLoadProblems();
 
         _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
         _timer.Tick += (_, _) => RefreshAll();
@@ -228,6 +241,7 @@ public partial class MainWindow : Window
             _trace.Clear();
             if (restore) RestorePhones(snapshot);
             ShowInfo($"待ち受けるアドレスを {address} にした" + (restore ? $"（電話機 {_phones.Count} 台を足し直した）。" : "。"));
+            ShowLoadProblems();
         }
         finally
         {
@@ -404,12 +418,14 @@ public partial class MainWindow : Window
             var skipped = _addressBook.Load(AddressBookPath);
             if (skipped > 0)
             {
-                ShowError($"アドレス帳の {skipped} 行は読めなかったので飛ばした（{AddressBookPath}）。");
+                _addressBookGuard.Arm();
+                _loadProblems.Add($"アドレス帳の {skipped} 行は読めなかったので飛ばした（{AddressBookPath}）。");
             }
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {
-            ShowError("アドレス帳を読めない: " + Reason(ex));
+            _addressBookGuard.Arm();
+            _loadProblems.Add("アドレス帳を読めない: " + Reason(ex));
         }
         ShowAddresses(null);
     }
@@ -511,6 +527,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            _addressBookGuard.BeforeSave();
             _addressBook.Save(AddressBookPath);
             return true;
         }
@@ -863,6 +880,8 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
             // 前の設定でも足し直せなかった（ポートが取れないなど）。一覧から消えたままになるので、ファイルは書かない（次に起動したときに足し直す）。
+            // このあと別の電話機を足す・外すとファイルを書くので、その前に控えを取る。
+            _phonesGuard.Arm();
             ShowError($"電話機 {old.Number} を足し直せなかった: {Reason(ex)}");
         }
         finally
@@ -881,6 +900,7 @@ public partial class MainWindow : Window
         NewLinesBox.SelectedItem = 2;
         UserBox.Text = UsePbxBox.IsChecked == true ? NewNumberBox.Text : "";
         SipPasswordBox.Text = "";
+        _filledForm = CurrentPhoneForm();
         NewNumberBox.Focus();
         UpdatePhoneForm();
     }
@@ -894,7 +914,19 @@ public partial class MainWindow : Window
         ServerBox.Text = item.Model.Account?.Server ?? "";
         UserBox.Text = item.Model.Account?.User ?? "";
         SipPasswordBox.Text = item.Model.Account?.Password ?? "";
+        _filledForm = CurrentPhoneForm();
     }
+
+    /// <summary>電話機の設定の欄の中身（直したかどうかを比べるため）。</summary>
+    private sealed record PhoneForm(string Number, object? Lines, bool? UsePbx, string Server, string User, string Password);
+
+    private PhoneForm CurrentPhoneForm() =>
+        new(NewNumberBox.Text, NewLinesBox.SelectedItem, UsePbxBox.IsChecked, ServerBox.Text, UserBox.Text, SipPasswordBox.Text);
+
+    /// <summary>電話機の設定を直している途中か（欄の中身を変えた、または欄に字を入れるところ）。</summary>
+    private bool IsEditingPhone =>
+        CurrentPhoneForm() != _filledForm || NewLinesBox.IsDropDownOpen
+        || new[] { NewNumberBox, ServerBox, UserBox, SipPasswordBox }.Any(b => b.IsKeyboardFocused);
 
     private void UpdatePhoneForm()
     {
@@ -923,7 +955,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 前に足していた電話機を、同じ番号・通話の数・アカウント・BLF キーで足し直す（2026-12-21 持ち主の希望。起動し直しても残す）。
-    /// 足せなかった電話機はファイルに残す（次に電話機を足す・外すまでは消えない）。
+    /// 足せなかった電話機はファイルに残す（次に電話機を足す・外すときは、ファイルの控えを取ってから書く）。
     /// </summary>
     /// <param name="saved">渡したら、ファイルでなくこれを足し直す（待ち受けるアドレスを変えるとき）。</param>
     private void RestorePhones(List<SavedPhone>? saved = null)
@@ -933,11 +965,16 @@ public partial class MainWindow : Window
             try
             {
                 saved = SavedPhones.Load(out var skipped);
-                if (skipped > 0) ShowError($"電話機のファイルの {skipped} 行は読めなかったので飛ばした（{SavedPhones.FilePath}）。");
+                if (skipped > 0)
+                {
+                    _phonesGuard.Arm();
+                    _loadProblems.Add($"電話機のファイルの {skipped} 行は読めなかったので飛ばした（{SavedPhones.FilePath}）。");
+                }
             }
             catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
             {
-                ShowError("電話機のファイルを読めない: " + Reason(ex));
+                _phonesGuard.Arm();
+                _loadProblems.Add("電話機のファイルを読めない: " + Reason(ex));
                 return;
             }
         }
@@ -970,7 +1007,11 @@ public partial class MainWindow : Window
         }
 
         if (_phones.Count > 0) PhoneList.SelectedItem = _phones[0];
-        if (problems.Count > 0) ShowError("前の電話機を足し直せなかった: " + string.Join(" / ", problems));
+        if (problems.Count > 0)
+        {
+            _phonesGuard.Arm();
+            _loadProblems.Add("前の電話機を足し直せなかった: " + string.Join(" / ", problems));
+        }
         else if (_missingBindAddress is { } missing)
         {
             // DHCP などでアドレスが変わった。選び直せば、電話機は新しいアドレスで足し直す（OnBindChanged）。
@@ -978,6 +1019,15 @@ public partial class MainWindow : Window
             _missingBindAddress = null;
         }
         else if (_phones.Count > 0) ShowInfo($"前の電話機 {_phones.Count} 台を足し直した（{_engine.BindAddress} で待ち受け）。");
+    }
+
+    /// <summary>読めなかったファイル・足し直せなかった電話機があれば知らせる。</summary>
+    private void ShowLoadProblems()
+    {
+        if (_loadProblems.Count == 0) return;
+        ShowError(string.Join(" / ", _loadProblems)
+            + " 次に保存するときは、今のファイルの控え（名前.backup-日時）を同じフォルダに取ってから書く。");
+        _loadProblems.Clear();
     }
 
     /// <summary>
@@ -1009,6 +1059,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            _phonesGuard.BeforeSave();
             SavedPhones.Save(phones);
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
@@ -1323,14 +1374,14 @@ public partial class MainWindow : Window
     {
         if (!e.WidthChanged) return;
         // この Grid の幅は、ボタンをどちらに置いても同じ（親の幅いっぱい）。
-        var beside = e.NewSize.Width >= MinDisplayWidth + 7 + ActionButtons.Width;
+        var beside = e.NewSize.Width >= MinDisplayWidth + 6 + ActionButtons.Width;
         if (beside == (Grid.GetRow(ActionButtons) == 0)) return;
 
         Grid.SetRow(ActionButtons, beside ? 0 : 1);
         Grid.SetColumn(ActionButtons, beside ? 2 : 0);
         Grid.SetColumnSpan(ActionButtons, beside ? 1 : 3);
-        ActionButtons.Margin = beside ? new Thickness(0) : new Thickness(-3, 2, 0, 0);
-        ActionGap.Width = new GridLength(beside ? 7 : 0);
+        ActionButtons.Margin = beside ? new Thickness(0) : new Thickness(-2, 2, 0, 0);
+        ActionGap.Width = new GridLength(beside ? 6 : 0);
         ActionColumn.Width = new GridLength(beside ? ActionButtons.Width : 0);
     }
 
@@ -1378,15 +1429,23 @@ public partial class MainWindow : Window
             if (ext.Refresh(ToneName, blinkOn, NameOf) is { } newlyRinging)
             {
                 // 着信。選んでいる電話機が空いていれば、鳴っている電話機と通話を前に出す。
+                // 電話機の設定を直している途中なら、選ぶ電話機は替えない（2026-12-23 のレビュー。
+                // 前は、入れかけの設定が、鳴った電話機の設定で上書きされた）。
+                var kept = false;
                 if (Selected is null || Selected.Lines.All(l => l.State == CallState.Idle) || ReferenceEquals(Selected, ext))
                 {
-                    PhoneList.SelectedItem = ext;
+                    kept = !ReferenceEquals(Selected, ext) && IsEditingPhone;
+                    if (!kept)
+                    {
+                        PhoneList.SelectedItem = ext;
+                    }
                     if (!ext.SelectedLine.IsConnected)
                     {
                         ext.SelectedLine = newlyRinging;
                     }
                 }
-                ShowInfo($"電話機 {ext.Number} に着信（{newlyRinging.Remote}）。");
+                ShowInfo($"電話機 {ext.Number} に着信（{newlyRinging.Remote}）。"
+                    + (kept ? "電話機の設定を直している途中なので、選ぶ電話機は替えていない。" : ""));
             }
             ringing |= ext.Lines.Any(l => l.State == CallState.RingingIn);
         }

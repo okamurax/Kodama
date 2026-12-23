@@ -11,6 +11,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 key=${LAB_SSH_KEY:-$HOME/.ssh/asterisk_lab_ed25519}
 [ -f "$here/secrets.env" ] || { echo "lab/secrets.env がありません" >&2; exit 1; }
 
+# パスワードを埋めた設定を置く一時フォルダ。途中で失敗して終わっても消す（deploy の local は、終わるときにはもう見えない）。
+tmp_out=
+cleanup() { [ -z "$tmp_out" ] || rm -rf "$tmp_out"; tmp_out=; }
+trap cleanup EXIT
+
 ssh_vm() { ssh -o BatchMode=yes -o ConnectTimeout=5 -i "$key" -p "$1" labadmin@127.0.0.1 "${@:2}"; }
 
 # 拠点ごとの値（KEY=VALUE を空白区切りで）。
@@ -35,7 +40,7 @@ deploy() {
   port=$(echo "$values" | tr ' ' '\n' | sed -n 's/^PORT=//p')
   role=$(echo "$values" | tr ' ' '\n' | sed -n 's/^ROLE=//p')
   out=$(mktemp -d)
-  trap 'rm -rf "$out"' RETURN
+  tmp_out=$out
 
   # ひな形を埋める（パスワードは画面に出さない）。
   python3 - "$here" "$role" "$out" "$values" <<'PY'
@@ -95,6 +100,7 @@ PY
     echo "   /usr/local/bin/call-in"
   fi
   ssh_vm "$port" "sudo systemctl restart asterisk && sleep 3 && sudo asterisk -rx 'core show version' >/dev/null && echo '   Asterisk を再起動した'"
+  cleanup
 }
 
 if [ $# -eq 0 ]; then

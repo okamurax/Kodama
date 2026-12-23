@@ -71,7 +71,9 @@ function Invoke-Ssh([string]$remote, [byte[]]$stdin, [System.IO.Stream]$stdout) 
               '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', '-o', 'IdentitiesOnly=yes')
     if ($keyFile) { $sshArgs += @('-i', $keyFile) } else { $sshArgs += @('-o', 'PubkeyAuthentication=no') }
     if ($hasPassword) { $sshArgs += @('-o', 'NumberOfPasswordPrompts=1') }
-    $sshArgs += @(($user + '@' + $hostName), $remote)
+    # No user: only the host (ssh uses the Windows user name, like the terminal tab). "ssh @host" is an error.
+    $target = if ($user) { $user + '@' + $hostName } else { $hostName }
+    $sshArgs += @($target, $remote)
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ssh

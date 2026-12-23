@@ -273,29 +273,88 @@ public sealed class Phone : IAsyncDisposable
     /// </summary>
     private async Task StartRegistrationAsync(SipAccount account)
     {
+        // 引けなければ、引けるまで間を置いてやり直す（2026-12-23 のレビュー。前は 1 回で諦めたので、
+        // ネットワークがつながる前に起動すると、電話機を足し直すまで登録できなかった）。
+        var unknown = $"SIP サーバーの場所（{account.Server}）が分からない";
+        IPEndPoint endPoint;
+        while (true)
+        {
+            try
+            {
+                endPoint = await ResolveServerAsync(account.Server, _engine.BindAddress.AddressFamily, _engine.LookupHost).ConfigureAwait(false);
+                break;
+            }
+            catch (Exception ex)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+                SetRegistration(RegistrationState.Failed, unknown,
+                    $"SIP サーバーに登録できなかった（SIP サーバーの場所 {account.Server} が分からない: {ex.Message}）。{RegisterRetrySeconds} 秒ごとにやり直す");
+                foreach (var key in BlfKeys)
+                {
+                    key.ServerUnknown(unknown);
+                }
+                // 片付けると _serverEndPoint が取り消されるので、待つのもそこで終わる。
+                await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(RegisterRetrySeconds)), _serverEndPoint.Task).ConfigureAwait(false);
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+            }
+        }
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            // 引いている間に片付けられた。待っている BLF キーを放す（2026-12-21 のレビュー。前は何も入れずに抜けたので、BLF の片付けが終わらなかった）。
+            _serverEndPoint.TrySetCanceled();
+            return;
+        }
+        if (Registration == RegistrationState.Failed)
+        {
+            SetRegistration(RegistrationState.Registering, null, $"SIP サーバーの場所が分かったので、登録を頼む（{account}）");
+        }
+        _serverEndPoint.TrySetResult(endPoint);
         try
         {
-            var endPoint = await ResolveServerAsync(account.Server, _engine.BindAddress.AddressFamily).ConfigureAwait(false);
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                // 引いている間に片付けられた。待っている BLF キーを放す（2026-12-21 のレビュー。前は何も入れずに抜けたので、BLF の片付けが終わらなかった）。
-                _serverEndPoint.TrySetCanceled();
-                return;
-            }
-            _serverEndPoint.TrySetResult(endPoint);
             _registration!.OutboundProxy = new SIPEndPoint(SIPProtocolsEnum.udp, endPoint);
             _registration.Start();
         }
         catch (Exception ex)
         {
-            _serverEndPoint.TrySetException(ex);
-            SetRegistration(RegistrationState.Failed, $"SIP サーバーの場所（{account.Server}）が分からない",
-                $"SIP サーバーに登録できなかった（SIP サーバーの場所 {account.Server} が分からない: {ex.Message}）");
+            SetRegistration(RegistrationState.Failed, ex.Message, $"SIP サーバーに登録できなかった（{ex.Message}）");
         }
     }
 
+    /// <summary>
+    /// この URI の宛先が、この電話機の SIP サーバーか。違う相手には、パスワードで認証に答えない・転送されない
+    /// （2026-12-23 のレビュー。前は、通話の相手に REFER で好きな宛先へ発信させられ、その宛先に認証の答えも渡した）。
+    /// </summary>
+    internal bool IsOwnServer(SIPURI? uri)
+    {
+        // maddr は「ホストでなくここへ送れ」、? のあとは「この見出しを付けろ」（Route で送り先を替えられる）の意味。
+        if (Account is not { } account || uri == null || string.IsNullOrEmpty(uri.Host)
+            || uri.Parameters?.Has("maddr") == true || uri.Headers?.Has("Route") == true)
+        {
+            return false;
+        }
+        if (string.Equals(WithPort(uri.Host), WithPort(account.Server), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        // アカウントは名前、URI は IP アドレスで書いてあるとき。
+        return _serverEndPoint.Task.Status == TaskStatus.RanToCompletion
+            && NetFx.TryParseIPEndPoint(WithPort(uri.Host), out var target)
+            && target.Equals(_serverEndPoint.Task.Result);
+    }
+
+    /// <summary>「ホスト」に、省かれたポート（5060）を足す。</summary>
+    private static string WithPort(string hostPort) =>
+        hostPort.LastIndexOf(':') > hostPort.LastIndexOf(']') ? hostPort : hostPort + ":5060";
+
     /// <summary>「ホスト」「ホスト:ポート」を、IP アドレスとポートにする（ポートを省けば 5060）。</summary>
-    internal static async Task<IPEndPoint> ResolveServerAsync(string server, System.Net.Sockets.AddressFamily family)
+    internal static async Task<IPEndPoint> ResolveServerAsync(
+        string server, System.Net.Sockets.AddressFamily family, Func<string, Task<IPAddress[]>> lookup)
     {
         const int defaultPort = 5060;
         if (NetFx.TryParseIPEndPoint(server, out var literal))
@@ -310,7 +369,7 @@ public sealed class Phone : IAsyncDisposable
             host = server[..colon];
             port = int.Parse(server[(colon + 1)..], System.Globalization.CultureInfo.InvariantCulture);
         }
-        var addresses = await Dns.GetHostAddressesAsync(host).ConfigureAwait(false);
+        var addresses = await lookup(host).ConfigureAwait(false);
         var address = Array.Find(addresses, a => a.AddressFamily == family)
             ?? throw new InvalidOperationException("待ち受けているアドレスと同じ種類（IPv4・IPv6）のアドレスが無い");
         return new IPEndPoint(address, port);

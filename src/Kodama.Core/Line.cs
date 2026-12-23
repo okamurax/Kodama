@@ -84,6 +84,20 @@ public sealed class Line
     /// <summary>転送先へかけている間に、自分で切った。転送先への発信の結果が出たら、残りを片付ける。</summary>
     private bool _hangupAfterTransfer;
 
+    /// <summary>転送先につながらず、元の相手の保留を解く再 INVITE の返事を待っている（済んだら、元の通話を片付ける）。無ければ null。</summary>
+    private UnholdWait? _unholdWait;
+
+    /// <summary>元の相手の保留を解く再 INVITE 1 回ぶん。</summary>
+    private sealed class UnholdWait(string? callId)
+    {
+        public string? CallId { get; } = callId;
+
+        /// <summary>再 INVITE の CSeq（まだ送っていなければ -1）。</summary>
+        public int CSeq { get; set; } = -1;
+
+        public TaskCompletionSource Answered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private const string TransferDone = "転送が済んだ（相手が通話を引き取った）";
 
     /// <summary>発信 1 回ぶん。取り消しの頼みを、発信を進めている側へ伝える。</summary>
@@ -260,6 +274,16 @@ public sealed class Line
             {
                 Interlocked.Increment(ref _cancelsSent);
             }
+            else if (req.Method == SIPMethodsEnum.INVITE)
+            {
+                lock (_lock)
+                {
+                    if (_unholdWait is { } wait && wait.CallId == req.Header.CallId)
+                    {
+                        wait.CSeq = req.Header.CSeq;
+                    }
+                }
+            }
         };
         _transport.SIPResponseInTraceEvent += (_, _, resp) => OnInviteAnswer(resp);
         _transport.SIPResponseOutTraceEvent += (_, _, resp) =>
@@ -312,7 +336,7 @@ public sealed class Line
             {
                 var account = Owner.Account;
                 descriptor.Username = account?.User ?? Number;
-                descriptor.Password = account?.Password;
+                descriptor.Password = PasswordFor(descriptor.Uri);
                 descriptor.From = $"<{account?.Uri ?? Uri}>";
             }
         };
@@ -342,7 +366,7 @@ public sealed class Line
         // SIP サーバーに登録している電話機は、SIP サーバーのユーザーとして名乗り、認証を求められたらパスワードで答える。
         var account = Owner.Account;
         var attempt = new DialAttempt(new SIPCallDescriptor(
-            account?.User ?? Number, account?.Password, uri, $"<{account?.Uri ?? Uri}>", $"<{uri}>", null, null, null,
+            account?.User ?? Number, PasswordFor(uri), uri, $"<{account?.Uri ?? Uri}>", $"<{uri}>", null, null, null,
             SIPCallDirection.Out, "application/sdp", null, null));
         Task previous;
         Task<bool> result;
@@ -371,6 +395,10 @@ public sealed class Line
         Log($"発信: {uri}");
         return result;
     }
+
+    /// <summary>この宛先で認証を求められたときに使うパスワード。自分の SIP サーバーでなければ渡さない（null）。</summary>
+    private string? PasswordFor(string? uri) =>
+        SIPURI.TryParse(uri, out var target) && Owner.IsOwnServer(target) ? Owner.Account?.Password : null;
 
     private async Task<bool> DialCore(string uri, DialAttempt attempt, Task previous)
     {
@@ -704,7 +732,7 @@ public sealed class Line
                 Log((hold ? "保留にできなかった" : "保留を解けなかった") + $"（{ex.Message}）");
                 return;
             }
-            ApplyHold(hold, null, hold ? "保留にした" : "保留を解いた");
+            ApplyLocalHold(hold, hold ? "保留にした" : "保留を解いた");
         }
     }
 
@@ -762,6 +790,9 @@ public sealed class Line
                     failedPartner = _transferPartner;
                     _transferPartner = null;
                 }
+                // 相手の保留は、受けたその場で覚える（2026-12-23。前は別のスレッドで後から覚えたので、続けて届いた
+                // 「解除」が前の様子と比べて「変わっていない」とされ、遅れて覚えた「保留」だけが残ることがあった）。
+                _remoteHold = remoteHold;
             }
             else
             {
@@ -778,7 +809,8 @@ public sealed class Line
         // 受け取りのスレッドを止めない。
         if (isInvite && remoteHold != wasHeld)
         {
-            _ = Task.Run(() => ApplyHold(null, remoteHold, remoteHold ? "相手が保留にした" : "相手が保留を解いた"));
+            Log(remoteHold ? "相手が保留にした" : "相手が保留を解いた");
+            _ = Task.Run(SyncHold);
         }
         else if (reassert)
         {
@@ -816,60 +848,88 @@ public sealed class Line
     /// </summary>
     private void OnInviteAnswer(SIPResponse response)
     {
+        // 401・407 のあとは、認証を付けて送り直すので、まだ終わりではない。
+        if (response.Header.CSeqMethod == SIPMethodsEnum.INVITE && response.StatusCode >= 200
+            && response.Status is not (SIPResponseStatusCodesEnum.Unauthorised or SIPResponseStatusCodesEnum.ProxyAuthenticationRequired))
+        {
+            lock (_lock)
+            {
+                if (_unholdWait is { } wait && wait.CallId == response.Header.CallId && wait.CSeq == response.Header.CSeq)
+                {
+                    wait.Answered.TrySetResult();
+                }
+            }
+        }
         if (response.Header.CSeqMethod != SIPMethodsEnum.INVITE
             || response.Status != SIPResponseStatusCodesEnum.Ok
             || string.IsNullOrEmpty(response.Body))
         {
             return;
         }
-        bool connected;
-        bool wasHeld;
         lock (_lock)
         {
-            connected = Array.IndexOf(Connected, _state) >= 0;
-            wasHeld = _remoteHold;
+            // 発信の最初の返事（まだつながる前に届く）は、ここでは見ない。
+            if (Array.IndexOf(Connected, _state) < 0 || _ua.Dialogue?.CallId != response.Header.CallId
+                || _remoteHold || !SdpHold.IsHolding(SdpHold.DirectionOf(response.Body)))
+            {
+                return;
+            }
+            _remoteHold = true;
         }
-        // 発信の最初の返事（まだつながる前に届く）は、ここでは見ない。
-        if (!connected || _ua.Dialogue?.CallId != response.Header.CallId)
-        {
-            return;
-        }
-        if (!wasHeld && SdpHold.IsHolding(SdpHold.DirectionOf(response.Body)))
-        {
-            // 受け取りのスレッドを止めない。
-            _ = Task.Run(() => ApplyHold(null, true, "相手が保留にしている"));
-        }
+        Log("相手が保留にしている");
+        // 受け取りのスレッドを止めない。
+        _ = Task.Run(SyncHold);
     }
 
-    /// <summary>
-    /// 保留の様子（自分が保留にしたか・相手に保留にされたか）を覚え、状態と送る音を合わせる。
-    /// つながっていなければ何もしない。
-    /// </summary>
-    private void ApplyHold(bool? local, bool? remote, string text)
+    /// <summary>自分が保留にした・解いたことを覚え、状態と送る音を合わせる。つながっていなければ何もしない。</summary>
+    private void ApplyLocalHold(bool hold, string text)
     {
         lock (_holdLock)
         {
-            CallState target;
-            CallAudio? audio;
             lock (_lock)
             {
                 if (Array.IndexOf(Connected, _state) < 0)
                 {
                     return;
                 }
-                if (local is { } l) { _localHold = l; }
-                if (remote is { } r) { _remoteHold = r; }
-                target = _localHold ? CallState.Holding
-                    : _remoteHold ? CallState.Held
-                    : CallState.InCall;
-                audio = _audio;
-                if (audio != null)
-                {
-                    audio.Mode = _localHold ? SendMode.HoldTone : _remoteHold ? SendMode.Silent : SendMode.Tone;
-                }
+                _localHold = hold;
             }
             Log(text);
-            TryTransition(target, Connected);
+            SyncHold();
+        }
+    }
+
+    /// <summary>
+    /// 状態と送る音を、今の保留の様子（自分が保留にしたか・相手に保留にされたか）に合わせる。つながっていなければ何もしない。
+    /// 頼まれたときの様子でなく、動くときの様子に合わせるので、いつ・何度動いても、最後は正しい状態になる。
+    /// </summary>
+    private void SyncHold()
+    {
+        lock (_holdLock)
+        {
+            while (true)
+            {
+                CallState target;
+                lock (_lock)
+                {
+                    if (Array.IndexOf(Connected, _state) < 0)
+                    {
+                        return;
+                    }
+                    target = _localHold ? CallState.Holding
+                        : _remoteHold ? CallState.Held
+                        : CallState.InCall;
+                    if (_audio != null)
+                    {
+                        _audio.Mode = _localHold ? SendMode.HoldTone : _remoteHold ? SendMode.Silent : SendMode.Tone;
+                    }
+                    if (_state == target)
+                    {
+                        return;
+                    }
+                }
+                TryTransition(target, Connected);
+            }
         }
     }
 
@@ -1083,11 +1143,15 @@ public sealed class Line
     /// <summary>転送を頼まれた（相手から REFER が来た）。通話中なら受ける。</summary>
     private bool OnTransferRequested(SIPUserField? referTo, string? referredBy)
     {
+        // SIP サーバーに登録している電話機は、その SIP サーバーを通す転送だけを受ける
+        // （通話の相手に、よその宛先へ発信させられないように。2026-12-23 のレビュー）。
+        // 取次ぎ転送（Replaces 付き）は、転送先の電話機を直接指すのがふつうなので受ける。どちらも、よその宛先にパスワードは使わない（PasswordFor）。
+        var elsewhere = Owner.Account != null && !Owner.IsOwnServer(referTo?.URI) && referTo?.URI?.Headers?.Has("Replaces") != true;
         bool accept;
         lock (_lock)
         {
             // 自分自身への転送は受けない（自分にかけることになる）。
-            accept = Array.IndexOf(Connected, _state) >= 0 && _transferFromCallId == null
+            accept = !elsewhere && Array.IndexOf(Connected, _state) >= 0 && _transferFromCallId == null
                 && Volatile.Read(ref _disposed) == 0
                 && !string.Equals(referTo?.URI?.ToString(), Uri, StringComparison.OrdinalIgnoreCase);
             if (accept)
@@ -1096,7 +1160,7 @@ public sealed class Line
                 _transferOriginGone = false;
             }
         }
-        Log($"転送を頼まれた: {referTo?.URI}" + (accept ? "" : "（今は受けられないので断った）"));
+        Log($"転送を頼まれた: {referTo?.URI}" + (accept ? "" : elsewhere ? "（自分の SIP サーバーでない宛先なので断った）" : "（今は受けられないので断った）"));
         return accept;
     }
 
@@ -1129,6 +1193,7 @@ public sealed class Line
             if (connected)
             {
                 Log($"転送先につながった: {target?.URI}");
+                ForgetUaHold();
                 TryTransition(CallState.InCall, Connected);
                 return;
             }
@@ -1141,6 +1206,34 @@ public sealed class Line
         }
         catch (Exception)
         {
+        }
+    }
+
+    /// <summary>転送先につながらなかったあと、元の相手の保留を解く返事を待つ長さの上限（ミリ秒）。</summary>
+    private const int UnholdWaitMs = 1000;
+
+    /// <summary>
+    /// SIPUserAgent が覚えている保留の様子を消す（転送で相手が替わったとき）。SIPUserAgent は、転送先へかける間、元の相手を保留にし、
+    /// つながったあともその印を残す。残っていると、新しい相手の保留・解除に「こちらも保留にしている」と返事をして、相手が保留のまま戻らない
+    /// （2026-12-23。SIPSorcery 10.0.23。印を変える公開の手段は、再 INVITE を送る TakeOffHold しか無い）。
+    /// </summary>
+    private void ForgetUaHold()
+    {
+        const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        try
+        {
+            foreach (var name in new[] { nameof(SIPUserAgent.IsOnLocalHold), nameof(SIPUserAgent.IsOnRemoteHold) })
+            {
+                typeof(SIPUserAgent).GetProperty(name, any)!.SetValue(_ua, false);
+            }
+        }
+        catch (Exception)
+        {
+            // SIPSorcery の作りが変わった。再 INVITE で直す。
+        }
+        if (_ua.IsOnLocalHold)
+        {
+            _ua.TakeOffHold();
         }
     }
 
@@ -1164,13 +1257,23 @@ public sealed class Line
         }
         if (gone || hungUp)
         {
-            // 元の通話を片付ける。SIPUserAgent は、このあと元の相手の保留を解こうとするので、それが済むのを少し待つ
-            // （自分で切ったときは、相手に「保留が解けた→切れた」の順で届く）。
-            var callId = _ua.Dialogue?.CallId;
+            // 元の通話を片付ける。SIPUserAgent は、このあと元の相手の保留を解こうとするので、その返事が来るのを待つ
+            // （自分で切ったときは、相手に「保留が解けた→切れた」の順で届く。解ける前に切ると、相手は「転送が済んだ」と受け取る）。
+            var wait = new UnholdWait(_ua.Dialogue?.CallId);
+            lock (_lock) { _unholdWait = wait; }
             _ = Task.Run(async () =>
             {
-                await Task.Delay(100).ConfigureAwait(false);
-                ClearUa(callId);
+                await Task.WhenAny(wait.Answered.Task, Task.Delay(UnholdWaitMs)).ConfigureAwait(false);
+                // 返事への ACK が、切る（BYE）より先に出るように。
+                await Task.Delay(50).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    if (ReferenceEquals(_unholdWait, wait))
+                    {
+                        _unholdWait = null;
+                    }
+                }
+                ClearUa(wait.CallId);
             });
         }
     }

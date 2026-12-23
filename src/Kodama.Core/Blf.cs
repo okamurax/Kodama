@@ -375,6 +375,15 @@ public sealed class BlfKey
         }
     }
 
+    /// <summary>SIP サーバーの場所がまだ分からない（分かるまで、電話機が引き直す）。購読できないわけだけを出す。</summary>
+    internal void ServerUnknown(string why)
+    {
+        if (!_stop.IsCancellationRequested)
+        {
+            Fail(why, retry: true);
+        }
+    }
+
     private void Fail(string why, bool retry)
     {
         bool changed;
