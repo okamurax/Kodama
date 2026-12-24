@@ -69,6 +69,15 @@ public sealed class Ringer : IDisposable
         }
     }
 
+    /// <summary>鳴っている途中なら、機器を開き直して鳴らし直す（スピーカーが抜き差しされたとき）。</summary>
+    public void Reopen()
+    {
+        if (_mode != RingMode.Silent)
+        {
+            Restart();
+        }
+    }
+
     /// <summary>今の着信音を 1 回だけ鳴らす（試し聞き）。着信で鳴っているときは何もしない。</summary>
     public void Preview()
     {
@@ -170,8 +179,7 @@ public sealed class ClipPlayer : IDisposable
         _provider = null;
         if (output is not null)
         {
-            output.Stop();
-            output.Dispose();
+            SoundDevice.Close(output);
         }
     }
 

@@ -135,11 +135,19 @@ internal sealed class CallAudio
 
         // 音源は、使えるコーデック（G.711 だけ）を SDP に載せるために渡す。音そのものは、SendLoopAsync が自分で送る。
         // RTP も、SIP と同じアドレスだけで待ち受ける（2026-12-21 のレビュー。前は --bind 127.0.0.1 でも、RTP はすべてのアドレスで待ち受けていた）。
-        Session = new VoIPMediaSession(new VoIPMediaSessionConfig
+        try
         {
-            MediaEndPoint = new MediaEndPoints { AudioSource = _source },
-            BindAddress = bindAddress,
-        });
+            Session = new VoIPMediaSession(new VoIPMediaSessionConfig
+            {
+                MediaEndPoint = new MediaEndPoints { AudioSource = _source },
+                BindAddress = bindAddress,
+            });
+        }
+        catch
+        {
+            _recording?.Dispose();   // RTP のポートを開けなかった。録音のファイルを開いたままにしない。
+            throw;
+        }
         Session.AcceptRtpFromAny = true;
         Session.OnAudioFormatsNegotiated += formats =>
         {

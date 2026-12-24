@@ -86,7 +86,10 @@ public partial class MainWindow : Window
         }
         NewLinesBox.SelectedItem = 2;
 
-        _engine = CreateEngine(SavedBindAddress());
+        _addresses = LocalAddresses() ?? Array.Empty<IPAddress>();
+        var bind = SavedBindAddress();
+        _engine = CreateEngine(bind);
+        _bindWatch = new BindWatch(IPAddress.TryParse(_missingBindAddress ?? "", out var wanted) ? wanted : bind, bind);
         FillBindAddresses();
         FillSoundDevices();
         FillRingtones();
@@ -154,34 +157,49 @@ public partial class MainWindow : Window
         return engine;
     }
 
-    /// <summary>待ち受けるアドレスの候補: この PC の中だけ（127.0.0.1）と、この PC の IPv4 アドレス。</summary>
+    /// <summary>
+    /// 待ち受けるアドレスの候補: この PC の中だけ（127.0.0.1）と、この PC の IPv4 アドレス。
+    /// 今待ち受けているアドレスがこの PC から無くなっていれば、そう書いて残し、欄を赤くする。
+    /// </summary>
     private void FillBindAddresses()
     {
+        if (BindBox.IsDropDownOpen) return;   // 選んでいる途中に作り直さない（次に調べたときに直す）
+        var current = _engine.BindAddress;
+        var lost = !IPAddress.IsLoopback(current) && !_addresses.Contains(current);
+        var items = new List<(string Text, IPAddress Address)> { ("127.0.0.1（この PC の中だけ）", IPAddress.Loopback) };
+        items.AddRange(_addresses.Select(a => (a.ToString(), a)));
+        if (lost) items.Add(($"{current}（今は無い）", current));
+
+        if (lost) BindBox.Foreground = ErrorBrush;
+        else BindBox.ClearValue(ForegroundProperty);
+        if (BindBox.Items.Cast<ComboBoxItem>().Select(i => ((string)i.Content, (IPAddress)i.Tag)).SequenceEqual(items)) return;
         _changingBind = true;
-        BindBox.Items.Add(new ComboBoxItem { Content = "127.0.0.1（この PC の中だけ）", Tag = IPAddress.Loopback });
-        foreach (var address in LocalAddresses())
+        BindBox.Items.Clear();
+        foreach (var (text, address) in items)
         {
-            BindBox.Items.Add(new ComboBoxItem { Content = address.ToString(), Tag = address });
+            BindBox.Items.Add(new ComboBoxItem { Content = text, Tag = address });
         }
-        BindBox.SelectedItem = BindBox.Items.Cast<ComboBoxItem>().First(i => _engine.BindAddress.Equals(i.Tag));
+        BindBox.SelectedItem = BindBox.Items.Cast<ComboBoxItem>().First(i => current.Equals(i.Tag));
         _changingBind = false;
     }
 
-    private static IEnumerable<IPAddress> LocalAddresses()
+    /// <summary>この PC の IPv4 アドレス（127.x を除く。付いたばかりでまだ使えないものも除く）。調べられなければ null。</summary>
+    private static IReadOnlyList<IPAddress>? LocalAddresses()
     {
         try
         {
             return NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .Where(n => n.OperationalStatus == OperationalStatus.Up)
                 .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+                .Where(u => u.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(u.Address)
+                    && u.DuplicateAddressDetectionState is DuplicateAddressDetectionState.Preferred or DuplicateAddressDetectionState.Deprecated)
                 .Select(u => u.Address)
-                .Where(a => a.AddressFamily == AddressFamily.InterNetwork)
                 .Distinct()
                 .ToList();
         }
         catch (NetworkInformationException)
         {
-            return Array.Empty<IPAddress>();
+            return null;
         }
     }
 
@@ -209,15 +227,24 @@ public partial class MainWindow : Window
                 ShowError($"電話機 {string.Join("・", busy)} が通話中なので、待ち受けるアドレスを変えられない。通話を終えてから変えてください。");
                 return;
             }
-            if (MessageBox.Show(this,
-                    $"電話機 {_phones.Count} 台を外して、{address} で足し直します（SIP サーバーへの登録もし直します。BLF キーもそのまま）。よいですか？",
-                    "Kodama", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            _askingBind = true;
+            var answer = MessageBox.Show(this,
+                $"電話機 {_phones.Count} 台を外して、{address} で足し直します（SIP サーバーへの登録もし直します。BLF キーもそのまま）。よいですか？",
+                "Kodama", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            _askingBind = false;
+            if (answer != MessageBoxResult.Yes)
             {
                 RevertBindBox();
                 return;
             }
         }
+        await Rebind(address, $"待ち受けるアドレスを {address} にした");
+    }
 
+    /// <summary>電話機を全部外し、このアドレスで同じ設定のまま足し直す（待ち受けるアドレスを変えたとき・消えたアドレスが戻ったとき）。</summary>
+    private async Task Rebind(IPAddress address, string done)
+    {
+        var selected = Selected?.Number;
         BindBox.IsEnabled = false;
         _rebinding = true;
         try
@@ -237,10 +264,21 @@ public partial class MainWindow : Window
             // 古い電話機の登録を取り消して、ポートを閉じてから、新しいアドレスで開く。
             await OffUi(() => old.DisposeAsync().AsTask());
             _engine = CreateEngine(address);
+            _bindWatch = new BindWatch(address, address);
+            _missingBindAddress = null;
+            FillBindAddresses();
+            RevertBindBox();
             _lastTrace = null;
             _trace.Clear();
-            if (restore) RestorePhones(snapshot);
-            ShowInfo($"待ち受けるアドレスを {address} にした" + (restore ? $"（電話機 {_phones.Count} 台を足し直した）。" : "。"));
+            if (restore)
+            {
+                var form = CurrentPhoneForm();
+                var filled = _filledForm;
+                RestorePhones(snapshot);
+                PhoneList.SelectedItem = _phones.FirstOrDefault(p => p.Number == selected) ?? (form == filled ? _phones.FirstOrDefault() : null);
+                if (form != filled) KeepPhoneForm(form, Selected is null ? filled : _filledForm);
+            }
+            ShowInfo(done + (restore ? $"（電話機 {_phones.Count} 台を足し直した）。" : "。"));
             ShowLoadProblems();
         }
         finally
@@ -266,26 +304,18 @@ public partial class MainWindow : Window
         _fillingDevices = true;
         try
         {
-            foreach (var (number, name) in SoundDevice.Microphones())
-            {
-                MicBox.Items.Add(new ComboBoxItem { Content = name, Tag = number });
-            }
-            foreach (var (number, name) in SoundDevice.Speakers())
-            {
-                SpeakerBox.Items.Add(new ComboBoxItem { Content = name, Tag = number });
-            }
+            RefillDevices(SoundDevice.Microphones(), SoundDevice.Speakers());
         }
         catch (Exception ex)
         {
             ShowError("音声の機器を調べられない: " + Reason(ex));
         }
-        MicBox.SelectedIndex = MicBox.Items.Count > 0 ? 0 : -1;
-        SpeakerBox.SelectedIndex = SpeakerBox.Items.Count > 0 ? 0 : -1;
         _fillingDevices = false;
     }
 
     private void OnVoiceChanged(object sender, RoutedEventArgs e)
     {
+        _resumeVoice = false;
         if (VoiceBox.IsChecked == true)
         {
             StartDevice();
@@ -299,11 +329,11 @@ public partial class MainWindow : Window
 
     private void OnSoundDeviceChanged(object sender, SelectionChangedEventArgs e)
     {
-        // 着信音も、選んだスピーカーで鳴らす。
-        _ringer.Device = SpeakerBox.SelectedItem is ComboBoxItem { Tag: int s } ? s : SoundDevice.DefaultDevice;
-        _tonePlayer.Device = _ringer.Device;
-        _ringerFailed = false;
-        if (!_fillingDevices && _device is not null)
+        if (_fillingDevices) return;
+        _wantedMic = SelectedDeviceName(MicBox);
+        _wantedSpeaker = SelectedDeviceName(SpeakerBox);
+        UseSelectedSpeakerForTones(reopen: false);
+        if (_device is not null)
         {
             StopDevice();
             StartDevice();
@@ -632,7 +662,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void StartDevice()
+    /// <summary>マイクとスピーカーを開く。開けなければ、わけを出して印を外し、false を返す。</summary>
+    private bool StartDevice()
     {
         var mic = MicBox.SelectedItem is ComboBoxItem { Tag: int m } ? m : SoundDevice.DefaultDevice;
         var speaker = SpeakerBox.SelectedItem is ComboBoxItem { Tag: int s } ? s : SoundDevice.DefaultDevice;
@@ -641,12 +672,14 @@ public partial class MainWindow : Window
             _device = new SoundDevice(mic, speaker);
             ApplyAudioPorts();
             ShowInfo("マイクとスピーカーを使う。選んでいる通話で話せます。");
+            return true;
         }
         catch (Exception ex)
         {
             _device = null;
             VoiceBox.IsChecked = false;
             ShowError("マイクかスピーカーを開けない: " + Reason(ex));
+            return false;
         }
     }
 
@@ -923,6 +956,21 @@ public partial class MainWindow : Window
     private PhoneForm CurrentPhoneForm() =>
         new(NewNumberBox.Text, NewLinesBox.SelectedItem, UsePbxBox.IsChecked, ServerBox.Text, UserBox.Text, SipPasswordBox.Text);
 
+    /// <summary>直している途中だった欄の中身を、元に戻す（電話機を足し直すと、欄は選んだ電話機の設定で埋まる）。カーソルの場所も残す。</summary>
+    private void KeepPhoneForm(PhoneForm form, PhoneForm? filled)
+    {
+        var focused = new[] { NewNumberBox, ServerBox, UserBox, SipPasswordBox }.FirstOrDefault(b => b.IsKeyboardFocused);
+        var caret = focused?.CaretIndex ?? 0;
+        UsePbxBox.IsChecked = form.UsePbx;
+        NewNumberBox.Text = form.Number;
+        NewLinesBox.SelectedItem = form.Lines;
+        ServerBox.Text = form.Server;
+        UserBox.Text = form.User;
+        SipPasswordBox.Text = form.Password;
+        _filledForm = filled;
+        if (focused is not null) focused.CaretIndex = caret;
+    }
+
     /// <summary>電話機の設定を直している途中か（欄の中身を変えた、または欄に字を入れるところ）。</summary>
     private bool IsEditingPhone =>
         CurrentPhoneForm() != _filledForm || NewLinesBox.IsDropDownOpen
@@ -937,15 +985,15 @@ public partial class MainWindow : Window
 
     private const string BindAddressSetting = "BindAddress";
 
-    /// <summary>前に選んだ待ち受けるアドレス。今のこの PC に無ければ 127.0.0.1。</summary>
     /// <summary>前に選んだ待ち受けアドレスが、この PC に今は無かったときの、そのアドレス（起動したときに知らせる）。</summary>
     private string? _missingBindAddress;
 
+    /// <summary>前に選んだ待ち受けるアドレス。今のこの PC に無ければ 127.0.0.1。</summary>
     private IPAddress SavedBindAddress()
     {
         var text = _settings.Get(BindAddressSetting) ?? "";
         if (IPAddress.TryParse(text, out var saved)
-            && (saved.Equals(IPAddress.Loopback) || LocalAddresses().Contains(saved)))
+            && (saved.Equals(IPAddress.Loopback) || _addresses.Contains(saved)))
         {
             return saved;
         }
@@ -1014,8 +1062,10 @@ public partial class MainWindow : Window
         }
         else if (_missingBindAddress is { } missing)
         {
-            // DHCP などでアドレスが変わった。選び直せば、電話機は新しいアドレスで足し直す（OnBindChanged）。
-            ShowError($"前の待ち受けアドレス {missing} がこの PC に無いので、{_engine.BindAddress} で待ち受けています。上の「待ち受けるアドレス」で選び直してください。");
+            // DHCP などでアドレスが変わった・まだネットワークがつながっていない。
+            // 選び直せば、電話機は新しいアドレスで足し直す（OnBindChanged）。前のアドレスが付いたら、自動で足し直す（ApplyAddresses）。
+            ShowError($"前の待ち受けアドレス {missing} がこの PC に無いので、{_engine.BindAddress} で待ち受けています。"
+                + $"{missing} が付いたら、自動で切り替えます。アドレスが変わったのなら、上の「待ち受けるアドレス」で選び直してください。");
             _missingBindAddress = null;
         }
         else if (_phones.Count > 0) ShowInfo($"前の電話機 {_phones.Count} 台を足し直した（{_engine.BindAddress} で待ち受け）。");
@@ -1250,8 +1300,11 @@ public partial class MainWindow : Window
         ext.SelectedLine = line;
         Run("応答", async () =>
         {
+            var ends = line.Model.EndCount;
             await OffUi(() => line.Model.AnswerAsync());
-            ShowInfo($"{ext.Number}（{line.Title}）で応答した。");
+            // 出られなかった（音声の準備に失敗した・行き違いで切れた）なら、応答したとは言わない。
+            if (line.Model.EndCount == ends) ShowInfo($"{ext.Number}（{line.Title}）で応答した。");
+            else ShowError($"{ext.Number}（{line.Title}）で応答できなかった: {line.Model.LastEndReason}");
         });
     }
 
@@ -1422,6 +1475,8 @@ public partial class MainWindow : Window
     private void RefreshAll()
     {
         var ringing = false;
+        CheckDevice();
+        if (_ticks % SurveyEvery == 0) Survey();
         // BLF の点滅は、0.4 秒ごとに点いたり消えたりする（読み直しは 0.2 秒ごと）。
         var blinkOn = _ticks++ / 2 % 2 == 0;
         foreach (var ext in _phones)

@@ -30,7 +30,7 @@
 
         <TextBlock Grid.Column="1" Text="待ち受けるアドレス" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource Muted}" />
         <ComboBox Grid.Column="2" x:Name="BindBox" VerticalAlignment="Center" SelectionChanged="OnBindChanged"
-                  ToolTip="SIP と音声を待ち受けるアドレス。SIP サーバーとつなぐときは、SIP サーバーから見えるアドレスにする（変えるときは、電話機を全部外してから）" />
+                  ToolTip="SIP と音声を待ち受けるアドレス。SIP サーバーとつなぐときは、SIP サーバーから見えるアドレスにする（変えると、電話機を新しいアドレスで足し直す）" />
         <CheckBox Grid.Column="3" x:Name="VoiceBox" Content="マイクとスピーカーで話す" VerticalAlignment="Center" Margin="24,0,8,0"
                   Checked="OnVoiceChanged" Unchecked="OnVoiceChanged"
                   ToolTip="印を付けると、選んでいる通話でマイクとスピーカーを使う（ほかの通話は無音）。外すと、識別トーンを送る（試験用）" />

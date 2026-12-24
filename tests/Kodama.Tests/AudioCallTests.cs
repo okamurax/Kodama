@@ -291,6 +291,34 @@ public class AudioCallTests : EngineTestBase
         }
     }
 
+    [Fact]
+    public async Task 応答するときに音声の準備で失敗したら_着信を断って待ち受けに戻る()
+    {
+        var a = Engine.AddPhone("101");
+        var b = Engine.AddPhone("102");
+        var dial = a.Dial("102");
+        await b.WaitForStateAsync(CallState.RingingIn, Wait);
+
+        // 鳴っている間に、録音のフォルダが消えた（応答する側の音声だけが作れない）。
+        var dir = Path.Combine(Path.GetTempPath(), "kodama-test-" + Guid.NewGuid().ToString("N"));
+        Engine.RecordingDirectory = dir;
+        Directory.Delete(dir);
+        await b.AnswerAsync().WaitAsync(Wait);
+
+        Assert.Equal(CallState.Idle, b.State);
+        Assert.Equal(CallEndCause.Failed, b.Lines[0].LastEndCause);
+        Assert.StartsWith("着信に出られなかった（", b.LastEndReason);
+        Assert.False(await dial.WaitAsync(Wait));   // 相手も鳴り続けない
+        Assert.Equal(CallState.Idle, a.State);
+        Assert.Contains(Engine.SipTrace, t => t.Phone == "102" && t.Sent && t.Summary.StartsWith("SIP/2.0 500"));
+
+        // 直れば、同じ電話機で次の着信に出られる。
+        Engine.RecordingDirectory = null;
+        await SettleAsync(a, b);
+        await ConnectAsync(a, b);
+        await a.WaitToHearAsync(b, Wait);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

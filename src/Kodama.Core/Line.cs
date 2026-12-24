@@ -515,9 +515,11 @@ public sealed class Line
         ThrowIfDisposed();
         SIPServerUserAgent? uas;
         TaskCompletionSource? prackDone;
+        string? callId;
         lock (_lock)
         {
             uas = _pendingIncoming;
+            callId = _currentCallId;
             if (_state != CallState.RingingIn || uas == null)
             {
                 throw new InvalidOperationException($"電話機 {Number} に、出られる着信がありません（今は {_state}）。");
@@ -532,23 +534,26 @@ public sealed class Line
             await Task.WhenAny(prackDone.Task, Task.Delay(PrackWaitMs)).ConfigureAwait(false);
         }
 
+        // 音声の準備（録音のファイル・RTP のポート）も失敗しうる。失敗したら、着信を断って待ち受けに戻す
+        // （2026-12-23 のレビュー。前はそのまま例外を出し、鳴ったまま、出ることも断ることもできなくなった）。
         bool ok;
-        var audio = CreateAudio();
+        CallAudio? audio = null;
         try
         {
+            audio = CreateAudio();
             ok = await _ua.Answer(uas, audio.Session).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            audio.Stop();
-            End($"着信に出られなかった（{ex.Message}）", CallEndCause.Failed, CallState.RingingIn);
+            audio?.Stop();
+            AnswerFailed(uas, callId, $"着信に出られなかった（{ex.Message}）");
             return;
         }
 
         if (!ok)
         {
             audio.Stop();
-            End("着信に出られなかった", CallEndCause.Failed, CallState.RingingIn);
+            AnswerFailed(uas, callId, "着信に出られなかった");
         }
         else if (TryTransition(CallState.InCall, CallState.RingingIn))
         {
@@ -559,6 +564,28 @@ public sealed class Line
             // 出るのと行き違いで終わっていた。
             _ua.Hangup();
             audio.Stop();
+        }
+    }
+
+    /// <summary>出られなかった着信を終わらせる。相手にまだ最後の答えを返していなければ断る（返さないと、相手は鳴らし続ける）。</summary>
+    private void AnswerFailed(SIPServerUserAgent uas, string? callId, string reason)
+    {
+        bool current;
+        lock (_lock) { current = _currentCallId == callId; }
+        if (current)
+        {
+            End(reason, CallEndCause.Failed, CallState.RingingIn);
+        }
+        try
+        {
+            if (uas.ClientTransaction.TransactionFinalResponse == null)
+            {
+                uas.Reject(SIPResponseStatusCodesEnum.InternalServerError, null);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"出られなかった着信を断れなかった（{ex.Message}）");
         }
     }
 
